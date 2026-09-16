@@ -144,6 +144,12 @@ def main():
         "run2_cheaper": r"C:\Users\user\.gemini\antigravity\brain\00000000-0000-0000-0000-000000000002\.system_generated\logs\transcript.jsonl",
     }
 
+    missing = [v for v in runs.values() if not Path(v).exists()]
+    if missing:
+        print(f"Notice: {len(missing)} benchmark transcript(s) not found on this machine.")
+        print("Provide local transcript JSONL paths to run replication analysis.")
+        return
+
     data = {k: analyze_transcript(v, k) for k, v in runs.items()}
 
     print("=" * 86)
