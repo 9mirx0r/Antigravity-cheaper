@@ -177,13 +177,14 @@ def build_textual_app(root_dir: Path):
         .panel {
             background: #161b22;
             border: solid #30363d;
-            padding: 1 2;
-            margin-bottom: 1;
+            padding: 0 2;
+            height: auto;
+            margin-bottom: 0;
         }
         .panel-title {
             color: #58a6ff;
             text-style: bold;
-            margin-bottom: 1;
+            margin-bottom: 0;
         }
         .toolbar {
             height: 3;
@@ -207,7 +208,8 @@ def build_textual_app(root_dir: Path):
         DataTable {
             background: #161b22;
             border: solid #30363d;
-            height: 12;
+            height: 1fr;
+            min-height: 8;
             margin-bottom: 1;
         }
         RichLog {
@@ -302,9 +304,9 @@ def build_textual_app(root_dir: Path):
                             with Vertical(classes="setup-col"):
                                 yield Label("1. Target Scope", classes="panel-title")
                                 with RadioSet(id="setup-scope"):
-                                    yield RadioButton("Workspace (.agents/)", value=True, id="scope-workspace")
+                                    yield RadioButton("Native Plugin (Recommended)", value=True, id="scope-plugin")
+                                    yield RadioButton("Workspace (.agents/)", id="scope-workspace")
                                     yield RadioButton("Global (~/.gemini/config/)", id="scope-global")
-                                    yield RadioButton("Native Antigravity Plugin (~/.gemini/config/plugins/)", id="scope-plugin")
                             with Vertical(classes="setup-col"):
                                 yield Label("2. Server Launch Mode", classes="panel-title")
                                 with RadioSet(id="setup-mode"):
@@ -379,7 +381,7 @@ def build_textual_app(root_dir: Path):
             )
             self.query_one("#kpi-usd", Static).update(f"${mcp.get('estimated_usd_saved_pro', 0.0):.4f} Pro")
             self.query_one("#kpi-usd-sub", Static).update(
-                f"Flash: ${mcp.get('estimated_usd_saved_flash', 0.0):.4f} | Cache hit {mcp.get('cache_hit_rate_pct', 0.0):.1f}%"
+                f"Flash: ${mcp.get('estimated_usd_saved_flash', 0.0):.4f} | {mcp.get('cache_hit_rate_pct', 0.0):.0f}% hit"
             )
 
             p_tok = cache.get("total_prefix_tokens", 0)
@@ -501,6 +503,11 @@ def build_textual_app(root_dir: Path):
             if params["scope"] == "plugin":
                 ok, msg = agy_setup.install_native_plugin(remove=remove, dry_run=dry_run)
                 log.write(f"  {'[green]OK[/green]' if ok else '[red]ERR[/red]'} {msg}")
+                if ok and not remove:
+                    for dmsg in agy_setup.deduplicate_global_standalone_configs(dry_run=dry_run):
+                        log.write(f"  [green]OK[/green] {dmsg}")
+                if not dry_run:
+                    log.write("\n[green]Done.[/green] Switch to Tab 2 (Doctor) and press 'd' to verify live readiness.")
                 return
 
             base = (Path.home() / ".gemini" / "config") if params["scope"] == "global" else (self.workspace_root / ".agents")
@@ -582,6 +589,7 @@ def build_textual_app(root_dir: Path):
                 out.write(f"=== AST SKELETON: {target.name} ===")
                 out.write(f"Raw: {raw_tok:,} tok -> Skeleton: {skel_tok:,} tok ({red:.1f}% reduction)\n")
                 out.write(skel)
+                out.scroll_home(animate=False)
             except Exception as exc:
                 out.write(f"Error: {exc}")
 
@@ -593,6 +601,7 @@ def build_textual_app(root_dir: Path):
             rmap = graph.render_map(budget_tokens=1000)
             out.write(f"=== PAGERANK REPOMAP ({len(graph.files)} indexed files, ~{agy_repomap.estimate_tokens(rmap)} tok) ===\n")
             out.write(rmap)
+            out.scroll_home(animate=False)
 
         def _run_lab_hook(self) -> None:
             cmd = self.query_one("#lab-input", Input).value.strip() or "uv run pytest tests/"

@@ -15,6 +15,7 @@ Supports `python`, `uv` (`uv run --directory`), `tool` (`agy-mcp-server` on PATH
 from __future__ import annotations
 
 import argparse
+import importlib.resources
 import json
 import os
 import shutil
@@ -186,7 +187,7 @@ def read_json_config(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             data = json.load(f)
             return data if isinstance(data, dict) else {}
     except Exception as e:
@@ -335,11 +336,159 @@ def install_skill_bundle(
     return True, f"{'Would install' if dry_run else 'Installed'} skill at {skill_md}"
 
 
+def resolve_installed_binary(name: str) -> str | None:
+    """Resolve the absolute path to an installed Antigravity-Cheaper console script.
+
+    Prefers the currently executing Python environment's Scripts/bin directory so
+    installed configs work immediately inside already-running GUI apps (Antigravity,
+    Cursor, Claude Desktop) without waiting for shell PATH refreshes.
+    """
+    candidates = (f"{name}.exe", name) if sys.platform == "win32" else (name,)
+    search_dirs = [
+        Path(sys.executable).resolve().parent,
+        Path.home() / ".local" / "bin",
+    ]
+    for directory in search_dirs:
+        if not directory.is_dir():
+            continue
+        for fname in candidates:
+            candidate = directory / fname
+            if candidate.is_file():
+                return str(candidate.resolve())
+    found = shutil.which(name)
+    return str(Path(found).resolve()) if found else None
+
+
+def _format_shell_command(binary_path: str) -> str:
+    """Quote an executable path for shell hooks only when it contains spaces."""
+    if " " in binary_path and not (binary_path.startswith('"') and binary_path.endswith('"')):
+        return f'"{binary_path}"'
+    return binary_path
+
+
+def _copy_resource_tree(src_node: Any, dest: Path) -> None:
+    """Recursively copy a pathlib.Path or importlib.resources Traversable tree."""
+    dest.mkdir(parents=True, exist_ok=True)
+    for child in src_node.iterdir():
+        target = dest / child.name
+        if child.is_dir():
+            _copy_resource_tree(child, target)
+        elif child.is_file():
+            target.write_bytes(child.read_bytes())
+
+
+def _locate_plugin_bundle(source_plugin_dir: Path | None = None) -> Any | None:
+    """Locate the native Antigravity plugin bundle (explicit path, wheel package data, or repo)."""
+    if source_plugin_dir is not None:
+        return source_plugin_dir if (source_plugin_dir / "plugin.json").is_file() else None
+
+    # 1. Packaged inside the installed Python wheel/sdist (works with zero `git clone`)
+    try:
+        bundled = importlib.resources.files("antigravity_cheaper").joinpath("_plugin_bundle")
+        if bundled.joinpath("plugin.json").is_file():
+            return bundled
+    except Exception:
+        pass
+
+    # 2. Local repository checkout fallback
+    for candidate in (
+        Path(__file__).resolve().parents[2] / "plugins" / PLUGIN_NAME,
+        Path.cwd() / "plugins" / PLUGIN_NAME,
+    ):
+        if (candidate / "plugin.json").is_file():
+            return candidate
+
+    return None
+
+
+def _patch_installed_plugin_binaries(plugin_dest: Path) -> tuple[str, str]:
+    """Rewrite machine-local installed plugin MCP & Hook JSONs with exact binary paths."""
+    mcp_bin = resolve_installed_binary("agy-mcp-server")
+    hook_bin = resolve_installed_binary("agy-sanitize")
+
+    mcp_path = plugin_dest / "mcp_config.json"
+    if mcp_path.is_file():
+        mcp_data = read_json_config(mcp_path)
+        servers = mcp_data.setdefault("mcpServers", {})
+        entry = servers.setdefault(SERVER_NAME, {})
+        env = entry.setdefault("env", {})
+        env.setdefault("PYTHONUNBUFFERED", "1")
+        env.setdefault("AGY_CHEAPER_DATA_DIR", "${PLUGIN_DATA}")
+        if mcp_bin:
+            entry["command"] = mcp_bin
+            entry.pop("args", None)
+            mcp_label = mcp_bin
+        else:
+            entry["command"] = sys.executable
+            entry["args"] = ["-m", "antigravity_cheaper.agy_mcp_server"]
+            mcp_label = f"{sys.executable} -m antigravity_cheaper.agy_mcp_server"
+        write_json_config(mcp_path, mcp_data)
+    else:
+        mcp_label = mcp_bin or "agy-mcp-server"
+
+    hooks_path = plugin_dest / "hooks.json"
+    if hooks_path.is_file():
+        hooks_data = read_json_config(hooks_path)
+        hook_cmd = (
+            _format_shell_command(hook_bin)
+            if hook_bin
+            else f"{_format_shell_command(sys.executable)} -m antigravity_cheaper.noise_sanitizer"
+        )
+        hook_cfg = hooks_data.get(HOOK_NAME)
+        if isinstance(hook_cfg, dict):
+            for matcher_item in hook_cfg.get("PreToolUse", []):
+                for h in matcher_item.get("hooks", []):
+                    if isinstance(h, dict) and h.get("type") == "command":
+                        h["command"] = hook_cmd
+            write_json_config(hooks_path, hooks_data)
+        hook_label = hook_cmd
+    else:
+        hook_label = hook_bin or "agy-sanitize"
+
+    return mcp_label, hook_label
+
+
+def deduplicate_global_standalone_configs(
+    config_dir: Path | None = None,
+    dry_run: bool = False,
+) -> list[str]:
+    """Remove duplicate standalone agy-symbol-server / noise-sanitizer entries when native plugin is active.
+
+    Preserves all unrelated user MCP servers and hooks untouched.
+    """
+    base = config_dir or (Path.home() / ".gemini" / "config")
+    messages: list[str] = []
+
+    mcp_path = base / "mcp_config.json"
+    if mcp_path.is_file():
+        data = read_json_config(mcp_path)
+        servers = data.get("mcpServers")
+        if isinstance(servers, dict) and SERVER_NAME in servers:
+            if not dry_run:
+                del servers[SERVER_NAME]
+                write_json_config(mcp_path, data)
+            action = "Would remove" if dry_run else "Removed"
+            messages.append(f"{action} duplicate standalone '{SERVER_NAME}' from {mcp_path} (other servers preserved)")
+
+    hooks_path = base / "hooks.json"
+    if hooks_path.is_file():
+        data = read_json_config(hooks_path)
+        if HOOK_NAME in data:
+            if not dry_run:
+                del data[HOOK_NAME]
+                write_json_config(hooks_path, data)
+            action = "Would remove" if dry_run else "Removed"
+            messages.append(f"{action} duplicate standalone hook '{HOOK_NAME}' from {hooks_path} (other hooks preserved)")
+
+    return messages
+
+
 def install_native_plugin(
     target_plugins_dir: Path | None = None,
     source_plugin_dir: Path | None = None,
     remove: bool = False,
     dry_run: bool = False,
+    resolve_paths: bool = True,
 ) -> tuple[bool, str]:
     """Install or remove the bundled native Antigravity plugin into ~/.gemini/config/plugins/."""
     plugins_base = target_plugins_dir or (Path.home() / ".gemini" / "config" / "plugins")
@@ -348,29 +497,146 @@ def install_native_plugin(
     if remove:
         if dest.exists():
             if not dry_run:
-                shutil.rmtree(dest)
+                try:
+                    shutil.rmtree(dest)
+                except PermissionError as exc:
+                    return False, f"Could not remove {dest} (locked by running Antigravity): {exc}"
             return True, f"{'Would remove' if dry_run else 'Removed'} plugin {dest}"
         return False, f"Plugin not installed at {dest}"
 
-    src = source_plugin_dir
+    src = _locate_plugin_bundle(source_plugin_dir)
     if src is None:
-        candidate = Path(__file__).resolve().parents[2] / "plugins" / PLUGIN_NAME
-        if candidate.is_dir():
-            src = candidate
-        else:
-            cwd_candidate = Path.cwd() / "plugins" / PLUGIN_NAME
-            if cwd_candidate.is_dir():
-                src = cwd_candidate
-
-    if not src or not (src / "plugin.json").is_file():
-        return False, "Native plugin source directory (`plugins/antigravity-cheaper`) not found."
+        return False, "Native plugin bundle (`_plugin_bundle` / `plugins/antigravity-cheaper`) not found."
 
     if not dry_run:
         plugins_base.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.copytree(src, dest)
+        # Overwrite in-place (avoid shutil.rmtree) so upgrades succeed on Windows
+        # even while Antigravity holds an active directory watcher on the plugin folder.
+        if isinstance(src, Path):
+            shutil.copytree(src, dest, dirs_exist_ok=True)
+        else:
+            _copy_resource_tree(src, dest)
+        if resolve_paths:
+            _patch_installed_plugin_binaries(dest)
     return True, f"{'Would install' if dry_run else 'Installed'} native Antigravity plugin to {dest}"
+
+
+def run_autopilot_install(
+    workspace_only: bool = False,
+    root_dir: Path | None = None,
+    remove: bool = False,
+    dry_run: bool = False,
+    deduplicate: bool = True,
+    run_doctor_check: bool = True,
+    resolve_paths: bool = True,
+    config_dir: Path | None = None,
+) -> int:
+    """Zero-friction one-command installer (`agyc install` / `agyc uninstall`).
+
+    Default (global): installs the bundled native Antigravity plugin (MCP Server +
+    MCP App + PreToolUse Hook + AGENTS.md rule + token-guard skill) as a single
+    toggleable unit with resolved absolute executable paths, deduplicates legacy
+    standalone entries safely, and verifies 100% live readiness via `agyc doctor`.
+    """
+    prefix = "[DRY-RUN] " if dry_run else ""
+    action_title = "Uninstall" if remove else "Autopilot Install"
+    print(f"Antigravity-Cheaper {action_title} (v{__version__})")
+    print("=" * 68)
+
+    resolved_root = (root_dir or Path.cwd()).resolve()
+
+    if workspace_only:
+        mode = "auto"
+        rc = run_setup(
+            mode=mode,
+            project_dir=resolved_root,
+            with_hook=True,
+            with_rule=True,
+            with_skill=True,
+            scope="workspace",
+            remove=remove,
+            dry_run=dry_run,
+        )
+        if rc != 0:
+            return rc
+    else:
+        cfg_base = config_dir or (Path.home() / ".gemini" / "config")
+        plugins_dir = cfg_base / "plugins"
+        ok, msg = install_native_plugin(
+            target_plugins_dir=plugins_dir,
+            remove=remove,
+            dry_run=dry_run,
+            resolve_paths=resolve_paths,
+        )
+        print(f"{'[OK]' if ok else '[--]'} Native Antigravity Plugin: {prefix}{msg}")
+        if not ok and not remove:
+            return 1
+
+        if not remove and deduplicate:
+            for dmsg in deduplicate_global_standalone_configs(config_dir=cfg_base, dry_run=dry_run):
+                print(f"[OK] Deduplication: {prefix}{dmsg}")
+
+    if remove or dry_run or not run_doctor_check:
+        print("=" * 68)
+        if dry_run:
+            print("Dry-run complete. Re-run without --dry-run to apply.")
+        elif remove:
+            print("Antigravity-Cheaper plugin removed cleanly.")
+        return 0
+
+    # End-to-end live verification via agyc doctor
+    print("-" * 68)
+    from . import agy_doctor
+
+    report = agy_doctor.run_doctor(resolved_root)
+    print(agy_doctor.format_doctor_report(report))
+
+    if report["counts"]["fail"] == 0:
+        print("Next steps:")
+        print("  - Launch TUI Pro dashboard:   agyc ui")
+        print('  - Open live MCP App in AGY:   ask "open token dashboard"')
+        return 0
+    return 1
+
+
+def install_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="One-command autopilot installer for Antigravity-Cheaper (Plugin + Live Doctor).",
+        prog="agyc install",
+    )
+    parser.add_argument(
+        "--workspace",
+        action="store_true",
+        help="Install repo-scoped .agents/ files instead of the global native Antigravity plugin.",
+    )
+    parser.add_argument("--root", type=Path, default=None, help="Workspace directory for --workspace / doctor check.")
+    parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying files.")
+    parser.add_argument("--remove", action="store_true", help="Uninstall the Antigravity-Cheaper plugin/config.")
+    parser.add_argument(
+        "--keep-duplicates",
+        action="store_true",
+        help="Do not remove legacy standalone agy-symbol-server / noise-sanitizer entries from ~/.gemini/config/.",
+    )
+    parser.add_argument(
+        "--skip-doctor",
+        action="store_true",
+        help="Skip the automatic live `agyc doctor` verification after install.",
+    )
+    parser.add_argument(
+        "--no-resolve-paths",
+        action="store_true",
+        help="Keep portable bare command names instead of resolving exact installed binary paths.",
+    )
+    args = parser.parse_args(argv)
+    return run_autopilot_install(
+        workspace_only=args.workspace,
+        root_dir=args.root,
+        remove=args.remove,
+        dry_run=args.dry_run,
+        deduplicate=not args.keep_duplicates,
+        run_doctor_check=not args.skip_doctor,
+        resolve_paths=not args.no_resolve_paths,
+    )
 
 
 def run_setup(

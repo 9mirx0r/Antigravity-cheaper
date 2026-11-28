@@ -135,6 +135,78 @@ class TestV12Features(unittest.TestCase):
             self.assertTrue((dest_plugins / "antigravity-cheaper" / "plugin.json").is_file())
             self.assertTrue((dest_plugins / "antigravity-cheaper" / "assets" / "logo.svg").is_file())
 
+    def test_bundled_plugin_matches_repo_plugin(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        repo_plugin = repo_root / "plugins" / "antigravity-cheaper"
+        pkg_bundle = repo_root / "src" / "antigravity_cheaper" / "_plugin_bundle"
+        self.assertTrue(pkg_bundle.is_dir(), "_plugin_bundle package data directory missing")
+
+        repo_files = {p.relative_to(repo_plugin).as_posix(): p.read_bytes() for p in repo_plugin.rglob("*") if p.is_file()}
+        bundle_files = {p.relative_to(pkg_bundle).as_posix(): p.read_bytes() for p in pkg_bundle.rglob("*") if p.is_file()}
+        self.assertEqual(repo_files, bundle_files, "src/_plugin_bundle drifted from plugins/antigravity-cheaper")
+
+    def test_autopilot_install_deduplicates_and_resolves_paths(self):
+        fake_cfg = self.root / "gemini_config"
+        fake_cfg.mkdir(parents=True, exist_ok=True)
+        # Seed legacy standalone entries alongside an unrelated user MCP server & hook
+        (fake_cfg / "mcp_config.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "custom-user-mcp": {"command": "my-tool"},
+                        "agy-symbol-server": {"command": "python", "args": ["old.py"]},
+                    }
+                }
+            ),
+            encoding="utf-8-sig",
+        )
+        (fake_cfg / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "custom-user-hook": {"enabled": True},
+                    "noise-sanitizer": {"enabled": True},
+                }
+            ),
+            encoding="utf-8-sig",
+        )
+
+        rc = agy_setup.run_autopilot_install(
+            root_dir=self.root,
+            run_doctor_check=False,
+            config_dir=fake_cfg,
+        )
+        self.assertEqual(rc, 0)
+
+        installed_plugin = fake_cfg / "plugins" / "antigravity-cheaper"
+        self.assertTrue((installed_plugin / "plugin.json").is_file())
+        self.assertTrue((installed_plugin / "rules" / "AGENTS.md").is_file())
+        self.assertTrue((installed_plugin / "skills" / "token-guard" / "SKILL.md").is_file())
+
+        # Installed plugin config must resolve local binary or sys.executable (never bare unpatched failure)
+        plugin_mcp = json.loads((installed_plugin / "mcp_config.json").read_text(encoding="utf-8"))
+        cmd = plugin_mcp["mcpServers"]["agy-symbol-server"]["command"]
+        self.assertTrue(Path(cmd).exists(), f"Expected resolved existing MCP binary, got: {cmd}")
+        self.assertEqual(plugin_mcp["mcpServers"]["agy-symbol-server"]["env"]["AGY_CHEAPER_DATA_DIR"], "${PLUGIN_DATA}")
+
+        # Duplicate legacy standalone entries removed while unrelated user configs stay intact
+        standalone_mcp = json.loads((fake_cfg / "mcp_config.json").read_text(encoding="utf-8"))
+        self.assertIn("custom-user-mcp", standalone_mcp["mcpServers"])
+        self.assertNotIn("agy-symbol-server", standalone_mcp["mcpServers"])
+
+        standalone_hooks = json.loads((fake_cfg / "hooks.json").read_text(encoding="utf-8"))
+        self.assertIn("custom-user-hook", standalone_hooks)
+        self.assertNotIn("noise-sanitizer", standalone_hooks)
+
+        # Clean uninstall removes the installed plugin directory
+        rc_rm = agy_setup.run_autopilot_install(
+            root_dir=self.root,
+            remove=True,
+            run_doctor_check=False,
+            config_dir=fake_cfg,
+        )
+        self.assertEqual(rc_rm, 0)
+        self.assertFalse(installed_plugin.exists())
+
     def test_doctor_runs_end_to_end_and_formats_report(self):
         repo_root = Path(__file__).resolve().parents[1]
         report = agy_doctor.run_doctor(repo_root)

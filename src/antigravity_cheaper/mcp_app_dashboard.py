@@ -43,9 +43,10 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
   }}
   .header {{
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
     padding-bottom: 12px;
     border-bottom: 1px solid var(--border-primary);
     margin-bottom: 14px;

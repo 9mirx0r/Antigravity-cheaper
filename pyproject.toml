@@ -65,6 +65,15 @@ agy-sanitize = "antigravity_cheaper.noise_sanitizer:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+antigravity_cheaper = [
+    "_plugin_bundle/*.json",
+    "_plugin_bundle/*.md",
+    "_plugin_bundle/assets/*",
+    "_plugin_bundle/rules/*",
+    "_plugin_bundle/skills/token-guard/*",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests", ".agents/skills/token-guard/tests"]
 pythonpath = ["src", ".agents/skills/token-guard/scripts", ".agents/scripts"]
