@@ -44,3 +44,4 @@ jobs:
           uv tool install --force .
           agyc --version
           agy-mcp-server --test
+          agyc doctor --root . --json | python -c "import json,sys; d=json.load(sys.stdin); assert d['counts']['fail']==0, d"

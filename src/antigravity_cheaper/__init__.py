@@ -1,3 +1,3 @@
-"""Antigravity-Cheaper: Context optimization toolkit and zero-dependency MCP symbol server."""
+"""Antigravity-Cheaper: Context optimization toolkit, stdio MCP symbol server & Antigravity plugin."""
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"

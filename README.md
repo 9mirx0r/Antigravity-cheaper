@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Antigravity-Cheaper v1.1.0 Banner" width="100%">
+  <img src="assets/banner.png" alt="Antigravity-Cheaper v1.2.0 Banner" width="100%">
 </p>
 
 <p align="center">
@@ -26,7 +26,10 @@ In multi-turn coding and debugging sessions, agent context windows degrade fast:
 
 | Component | What it does | Efficiency Guarantee |
 | :--- | :--- | :--- |
-| **Cached MCP Symbol Server** (`agy-mcp-server`) | Stdio JSON-RPC 2.0 server (`2024-11-05`..`2025-11-25`) exposing `get_repo_map`, `get_file_skeleton`, `get_bounded_slice`, and `get_symbol_subgraph`. | **mtime + size graph cache** (`10.4x` warm speedup), **~573 tokens** total schema tax, **0 external deps**. |
+| **Cached MCP Symbol Server & MCP App** (`agy-mcp-server`) | Stdio JSON-RPC 2.0 server (`2024-11-05`..`2025-11-25`) exposing `get_repo_map`, `get_file_skeleton`, `get_bounded_slice`, `get_symbol_subgraph`, plus the interactive **`open_token_dashboard`** MCP App (`aux_pane` + `global` views). | **mtime + size graph cache** (`10.4x` warm speedup), live prompt-free savings telemetry, **0 external deps**. |
+| **TUI Pro & Interactive Wizard** (`agyc ui` / `agy-ui`) | 4-tab Textual terminal app (**Overview**, **Doctor**, **Setup Wizard**, **Live Lab**) via optional `.[tui]`, with a clean **0-dependency stdlib fallback**. | Full mouse + keyboard UX without bloating the 0-dep core. |
+| **End-to-End Antigravity Doctor** (`agyc doctor`) | Spawns the real configured MCP server over stdio, feeds Antigravity 2.0 camelCase payloads to the `PreToolUse` hook, checks 24 KB rule caps, PATH shims, and runs `agy plugin validate --strict`. | Proves 100% live Antigravity readiness before your session starts. |
+| **Native Antigravity Plugin** (`plugins/antigravity-cheaper/`) | Official `plugin.json` bundle shipping MCP Server + MCP App + `PreToolUse` Hook + `AGENTS.md` rule + `token-guard` skill as a single toggleable unit. | Validated cleanly with `agy plugin validate --strict`. |
 | **Polyglot AST Skeletonizer** (`agyc skeleton`) | Strips function/method bodies (`...`) across **Python, JavaScript, TypeScript, Go, and Rust** (including multi-line signatures & Rust lifetimes). | **-62.7% to -80.2%** raw tokens with **0 body leaks**. |
 | **PageRank RepoMap** (`agyc map`) | Builds a `.gitignore`-aware symbol reference graph and ranks files via Personalized PageRank (`d = 0.85`). | Fits large repos into a strict **1,200-token** budget. |
 | **PreToolUse Noise Sanitizer** (`agy-sanitize`) | Antigravity 2.0 `PreToolUse` hook blocking `cat`/`type`/`Get-Content` dumps, bounding `git log`, and tailing test runners (`pytest`, `uv run pytest`, `npm test`, `cargo test`, `go test`). | Saves full output to `.gemini/scratch/test_output.log` while **preserving exact exit codes** & machine pipelines. |
@@ -58,15 +61,18 @@ In multi-turn coding and debugging sessions, agent context windows degrade fast:
 Installs `agyc`, `agy-mcp-server`, `agy-repomap`, `agy-ast`, `agy-sanitize`, and all sub-commands directly onto your `PATH` with **zero third-party runtime dependencies**:
 
 ```bash
-# Directly from GitHub
+# Directly from GitHub (0 runtime dependencies)
 uv tool install git+https://github.com/9mirx0r/Antigravity-cheaper.git
+
+# With TUI Pro (`agyc ui` powered by Textual)
+uv tool install "git+https://github.com/9mirx0r/Antigravity-cheaper.git[tui]"
 
 # Or from a local clone
 git clone https://github.com/9mirx0r/Antigravity-cheaper.git
 cd Antigravity-cheaper
-uv tool install .
+uv tool install ".[tui]"   # or `uv tool install .` for 0-dependency core
 
-# Optional backward-compatible syntax (`mcp` is a zero-dependency extra):
+# Backward-compatible syntax (`mcp` is a zero-dependency extra):
 uv tool install ".[mcp]"
 ```
 
@@ -93,22 +99,40 @@ pip install -e ".[dev]"
 
 ---
 
-### 2. Configure Antigravity MCP (`agy-symbol-server`)
+### 2. Configure Antigravity (TUI Pro, Native Plugin, or CLI)
 
-Use the built-in setup wizard — automatically detects **Antigravity 2.0 Global** (`~/.gemini/config/mcp_config.json`), **Workspace** (`.agents/mcp_config.json`), legacy IDE config, Cursor, and Claude Desktop:
+#### Option 1 — Interactive TUI Pro (`agyc ui`)
+
+Launch the 4-tab terminal dashboard to configure scope/components with checkboxes, run live Doctor verification, inspect real MCP savings, or test AST/Hooks interactively:
 
 ```bash
-# Preview target config files without writing
-agyc setup --mode auto --dry-run
+agyc ui
+```
 
-# Register globally installed `agy-mcp-server` (after `uv tool install .`)
+#### Option 2 — Official Native Antigravity Plugin (All-in-One Bundle)
+
+Install MCP Server + MCP App (`open_token_dashboard`) + `PreToolUse` Hook + Rule + Skill as one native plugin toggleable in Antigravity's **Customizations** panel:
+
+```bash
+agy plugin validate ./plugins/antigravity-cheaper --strict
+agy plugin install ./plugins/antigravity-cheaper
+# Or via the built-in installer:
+agyc setup --install-plugin
+```
+
+#### Option 3 — CLI Auto-Setup Wizard + End-to-End Verification
+
+```bash
+# Configure MCP + PreToolUse Hook + Rule + Skill in one shot
+agyc setup --all --mode auto --scope workspace --dry-run
+agyc setup --all --mode auto --scope workspace
+
+# Or register MCP server only (global `agy-mcp-server`, `uv run`, or Python)
 agyc setup --tool
-
-# Or register via `uv run --directory <repo>`
 agyc setup --uv --project-dir /path/to/Antigravity-cheaper
 
-# Or register via a specific Python binary
-agyc setup --python python3
+# Verify 100% live readiness inside Antigravity (spawns real MCP stdio + Hook + Plugin check)
+agyc doctor
 ```
 
 <details>
@@ -177,8 +201,10 @@ agyc setup --python python3
 Lazy-loaded umbrella CLI (~50 ms cold start) designed not to shadow Google's official `agy` CLI:
 
 ```bash
-agyc setup --mode auto --dry-run                              # Auto-register MCP server
-agyc server --test                                            # Verify all 4 MCP tools + protocol
+agyc ui                                                       # Launch TUI Pro dashboard & Setup Wizard
+agyc doctor                                                   # Verify live MCP stdio, Hook, Rules & Plugin
+agyc setup --all --mode auto --dry-run                        # Preview full Antigravity installation
+agyc server --test                                            # Verify all 5 MCP tools + MCP App UI resource
 agyc map --root . --budget 1200                               # PageRank symbol map (.gitignore-aware)
 agyc skeleton --source src/antigravity_cheaper/agy_repomap.py # AST skeleton (Py/JS/TS/Go/Rust)
 agyc pack --source failure.log --contains "AssertionError"    # Bounded log slice with SHA-256
@@ -193,36 +219,36 @@ agyc ledger summary --ledger benchmarks/data/v1_1_efficiency_ledger.jsonl
 
 ---
 
-## Empirical Benchmark: Baseline vs. Antigravity-Cheaper `v1.1.0`
+## Empirical Benchmark: Baseline vs. Antigravity-Cheaper `v1.2.0`
 
 <p align="center">
-  <img src="assets/benchmark_comparison.png" alt="Baseline vs Antigravity-Cheaper v1.1.0 Benchmark" width="100%">
+  <img src="assets/benchmark_comparison.png" alt="Baseline vs Antigravity-Cheaper v1.2.0 Benchmark" width="100%">
 </p>
 
-All numbers below are **100% reproducible in one command** via [`benchmarks/run_efficiency_benchmark.py`](benchmarks/run_efficiency_benchmark.py) (raw data persisted in [`benchmarks/data/v1_1_benchmark_results.json`](benchmarks/data/v1_1_benchmark_results.json)). Every comparison explicitly charges Antigravity-Cheaper its full **MCP Tool Schema Tax (`+573 tokens/turn`)**.
+All numbers below are **100% reproducible in one command** via [`benchmarks/run_efficiency_benchmark.py`](benchmarks/run_efficiency_benchmark.py) (raw data persisted in [`benchmarks/data/v1_1_benchmark_results.json`](benchmarks/data/v1_1_benchmark_results.json)). Every comparison explicitly charges Antigravity-Cheaper its full **MCP Tool Schema Tax (`+713 tokens/turn` across all 5 tools including the MCP App)**.
 
 ### Direct Payload Measurements (Raw Characters & Raw Tokens)
 
 | Workload | Baseline (Raw Tokens) | Antigravity-Cheaper (Raw Tokens) | Delta | Integrity / Notes |
 | :--- | ---: | ---: | ---: | :--- |
-| **W1 — Polyglot Codebase Explore**<br>48 modules (`Python`, `TS`, `Go`, `Rust`) | `11,269` | `3,444` *(incl. +573 schema tax)* | **-69.4%** | `get_repo_map` + `subgraph` + 4 skeletons + 2 slices |
+| **W1 — Polyglot Codebase Explore**<br>48 modules (`Python`, `TS`, `Go`, `Rust`) | `11,269` | `3,584` *(incl. +713 schema tax)* | **-68.2%** | `get_repo_map` + `subgraph` + 4 skeletons + 2 slices |
 | **W2 — Polyglot AST Interfaces**<br>4 modules (TS/Go multiline + Rust lifetimes) | `2,705` | `1,009` | **-62.7%** | **0 body leaks** across all 4 languages |
 | **W3 — 15,000-Line ANSI CI Failure Log**<br>vs. full raw log (`1.38 MB`) | `382,318` | `1,372` | **-99.6%** | `strip_ansi` + `agy_pack` + SHA-256 `expand` |
 | **W3b — 15,000-Line CI Log**<br>vs. realistically capped `2,500`-line tail | `63,852` | `1,372` | **-97.9%** | Isolates root `AssertionError` frame + context |
-| **W4 — Production Package Self-Audit**<br>`src/antigravity_cheaper/` (`16` Python files) | `60,378` | `8,284` *(incl. +573 schema tax)* | **-86.3%** | Map + 4 core AST skeletons + targeted slice |
+| **W4 — Production Package Self-Audit**<br>`src/antigravity_cheaper/` (`20` Python files) | `84,284` | `8,701` *(incl. +713 schema tax)* | **-89.7%** | Map + 4 core AST skeletons + targeted slice |
 
 ### 20-Turn Cumulative Session & Cost Comparison (Raw Tokens + Caching + USD)
 
-Modeled deterministically from the measured W1–W4 payloads across a 20-turn explore -> debug -> test -> fix -> verify session, charging **11,460 total MCP schema tax tokens** (`573 × 20`) to Antigravity-Cheaper:
+Modeled deterministically from the measured W1–W4 payloads across a 20-turn explore -> debug -> test -> fix -> verify session, charging **14,260 total MCP schema tax tokens** (`713 × 20`) to Antigravity-Cheaper:
 
-| Metric (20-Turn Session) | Baseline (`0%` Cache) | Baseline (`70%` Implicit Cache) | Antigravity-Cheaper `v1.1.0` | Delta vs. `70%`-Cached Baseline |
+| Metric (20-Turn Session) | Baseline (`0%` Cache) | Baseline (`70%` Implicit Cache) | Antigravity-Cheaper `v1.2.0` | Delta vs. `70%`-Cached Baseline |
 | :--- | ---: | ---: | ---: | ---: |
-| **Total Raw Input Tokens** | `3,423,848` | `3,423,848` | **`129,320`** | **-96.2%** |
+| **Total Raw Input Tokens** | `3,423,848` | `3,423,848` | **`132,120`** | **-96.1%** |
 | **Output + Reasoning Tokens** | `13,000` | `13,000` | **`10,400`** | **-20.0%** |
-| **Total Tokens (Input + Output)** | `3,436,848` | `3,436,848` | **`139,720`** | **-95.9%** |
-| **Effective Cache Hit Rate** | `0.0%` | `64.9%` | **`78.5%`** | **+13.6 pp** |
-| **Gemini Flash Cost** (`$0.15 / $0.015 / $0.60` per 1M) | `$0.5214` | `$0.2212` | **`$0.0119`** | **-94.6%** (`-97.7%` vs. uncached) |
-| **Gemini Pro Cost** (`$1.25 / $0.125 / $5.00` per 1M) | `$4.3448` | `$1.8431` | **`$0.0995`** | **-94.6%** (`-97.7%` vs. uncached) |
+| **Total Tokens (Input + Output)** | `3,436,848` | `3,436,848` | **`142,520`** | **-95.9%** |
+| **Effective Cache Hit Rate** | `0.0%` | `64.9%` | **`78.8%`** | **+13.9 pp** |
+| **Gemini Flash Cost** (`$0.15 / $0.015 / $0.60` per 1M) | `$0.5214` | `$0.2212` | **`$0.0120`** | **-94.6%** (`-97.7%` vs. uncached) |
+| **Gemini Pro Cost** (`$1.25 / $0.125 / $5.00` per 1M) | `$4.3448` | `$1.8431` | **`$0.1000`** | **-94.6%** (`-97.7%` vs. uncached) |
 
 ### Local Runtime Latency (`v1.1.0`)
 
@@ -257,26 +283,31 @@ uv run python benchmarks/run_efficiency_benchmark.py
 
 ```text
 ├── src/antigravity_cheaper/      # Zero-dependency Python package & lazy `agyc` CLI
-│   ├── agy_mcp_server.py         # Stdio JSON-RPC 2.0 MCP server with mtime graph cache
+│   ├── agy_tui.py                # TUI Pro (Textual via `.[tui]`) + 0-dep stdlib fallback
+│   ├── agy_doctor.py             # End-to-end Antigravity readiness verifier (subprocess MCP/Hook/Plugin)
+│   ├── agy_mcp_server.py         # Stdio JSON-RPC 2.0 MCP server + Antigravity MCP App (`ui://`)
+│   ├── mcp_app_dashboard.py      # Self-contained dark/light MCP App HTML dashboard
+│   ├── agy_telemetry.py          # Prompt-free live MCP token & USD savings tracker
 │   ├── agy_repomap.py            # Personalized PageRank symbol graph & causal pathfinder
 │   ├── agy_ast.py                # Polyglot AST skeletonizer (Python, JS/TS, Go, Rust)
 │   ├── agy_pack.py               # Bounded error slicer & SHA-256 verified expander
 │   ├── agy_handoff.py            # Local threshold router (<=24KB full) & circuit breaker
 │   ├── agy_prefix_lock.py        # Canonicalized Merkle prefix lock
 │   ├── agy_cache_advisor.py      # Gemini context caching eligibility profiler
-│   ├── agy_setup.py              # MCP auto-setup wizard (--mode uv | tool | python | auto)
-│   ├── agy_stats.py              # Workspace, SQLite memory & telemetry dashboard
+│   ├── agy_setup.py              # Full setup wizard (MCP, Hook, Rule, Skill & Native Plugin)
+│   ├── agy_stats.py              # Workspace, live MCP savings, SQLite memory & ledger dashboard
 │   ├── agy_memory.py             # SQLite + FTS5 persistent project memory
 │   ├── agy_ledger.py             # Prompt-free JSONL token & cost accountant
 │   ├── agy_capsule.py            # Cryptographic file/tree dependency capsules
 │   ├── agy_pipeline.py           # 3-stage Architect -> Implementer -> Critic pipeline
 │   ├── noise_sanitizer.py        # Antigravity 2.0 PreToolUse hook & ANSI sanitizer
 │   └── cli.py                    # Lazy-loaded `agyc` / `agy-cheaper` CLI
-├── .agents/                      # Antigravity rules, hook, MCP config & token-guard skill
-├── assets/                       # Dark-mode diagrams & cross-platform asset renderer
-├── benchmarks/                   # Reproducible v1.1.0 stress benchmark & historical ledgers
+├── plugins/antigravity-cheaper/  # Official native Antigravity Plugin (`agy plugin validate --strict`)
+├── .agents/                      # Workspace rules, hook, MCP config & token-guard skill
+├── assets/                       # 2x anti-aliased dark-mode diagrams & asset renderer
+├── benchmarks/                   # Reproducible stress benchmark & historical ledgers
 ├── docs/ARCHITECTURE.md          # Detailed technical architecture
-└── tests/                        # 81 unit & regression tests (Python 3.10–3.14)
+└── tests/                        # Unit, integration & headless TUI test suite (Python 3.10–3.14)
 ```
 
 ---

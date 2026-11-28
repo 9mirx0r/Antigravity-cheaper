@@ -1,0 +1,27 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "antigravity-cheaper",
+  "displayName": "Token Guard & Symbol Server",
+  "version": "1.2.0",
+  "description": "Zero-dependency progressive disclosure toolkit, cached PageRank MCP symbol server, polyglot AST skeletonizer, and live token savings dashboard.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Token Dashboard to inspect live MCP token savings and workspace cache health",
+    "Generate a 1,200-token PageRank symbol map of this repository before reading full files",
+    "Extract AST skeletons of the core modules and trace callers of our main entrypoint"
+  ],
+  "author": {
+    "name": "9mirx0r",
+    "url": "https://github.com/9mirx0r"
+  },
+  "homepage": "https://github.com/9mirx0r/Antigravity-cheaper#readme",
+  "repository": "https://github.com/9mirx0r/Antigravity-cheaper",
+  "license": "MIT",
+  "keywords": [
+    "token-optimization",
+    "ast",
+    "pagerank",
+    "context-caching",
+    "repomap"
+  ]
+}

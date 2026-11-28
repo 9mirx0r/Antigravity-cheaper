@@ -14,7 +14,9 @@ Provides single-command access to all progressive disclosure tools:
   agyc lock       - Build or verify Merkle prompt prefix cache
   agyc ledger     - Prompt-free telemetry recording and cost summaries
   agyc server     - Run zero-dependency stdio MCP symbol server
-  agyc setup      - Auto-configure MCP symbol server in Antigravity/Cursor/Claude
+  agyc ui         - Launch interactive TUI Pro dashboard & setup wizard
+  agyc doctor     - Verify 100% live Antigravity readiness (MCP stdio, Hook, Plugin)
+  agyc setup      - Auto-configure MCP symbol server, hook, rules, skill, or native plugin
   agyc cache      - Gemini context caching eligibility advisor & prefix profiler
   agyc stats      - Unified workspace, memory, and telemetry dashboard
   agyc sanitize   - Filter command lines and strip ANSI / terminal noise
@@ -41,10 +43,14 @@ Usage:
   (or agy-cheaper <command>)
 
 Commands:
+  Interactive & Verification:
+    ui         Launch TUI Pro dashboard, Setup Wizard & Live Lab (Textual / stdlib fallback)
+    doctor     Run end-to-end Antigravity readiness checks (MCP stdio, Hook, Rules, Plugin)
+
   QOL & Diagnostics:
-    setup      Auto-configure MCP symbol server in Antigravity/Cursor/Claude (supports --mode uv|tool|python)
+    setup      Auto-configure MCP server, Hook, Rule, Skill, or Native Plugin (--all / --install-plugin)
     cache      Check Gemini context caching eligibility & prefix volume
-    stats      Show workspace health, indexed symbols, memory, and telemetry
+    stats      Show workspace health, live MCP savings, memory, and telemetry
 
   Architecture & Symbols:
     map        Generate budget-fitted Personalized PageRank symbol map
@@ -110,6 +116,12 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = sys.argv[1].lower()
     rest = sys.argv[2:]
+
+    if cmd in ("ui", "tui", "wizard"):
+        return _load("agy_tui").main(rest)
+
+    if cmd in ("doctor", "check", "verify"):
+        return _load("agy_doctor").main(rest)
 
     if cmd in ("setup", "install-mcp"):
         return _load("agy_setup").main(rest)

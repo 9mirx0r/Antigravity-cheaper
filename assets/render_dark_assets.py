@@ -351,7 +351,7 @@ def render_benchmark_comparison(data: dict[str, Any]) -> None:
             w_data["w3_massive_ci_log_triage"]["delta_vs_capped_2500_pct"],
         ),
         (
-            "W4: Production Repo src/ (16 Python files)",
+            f"W4: {w_data['w4_self_audit_src']['description'].replace('Production package ', '')}",
             w_data["w4_self_audit_src"]["baseline_raw_tokens"],
             w_data["w4_self_audit_src"]["cheaper_with_schema_tax_tokens"],
             w_data["w4_self_audit_src"]["raw_token_delta_pct"],

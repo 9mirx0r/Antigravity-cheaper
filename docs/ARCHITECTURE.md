@@ -62,11 +62,17 @@ Implements the Model Context Protocol (MCP) over `stdio` using JSON-RPC 2.0 and 
 ### Performance Design
 - Maintains a bounded, **mtime + file-size validated in-memory cache** of `RepoMapGraph` per workspace root. Unchanged workspaces serve repeated `get_repo_map` and `get_symbol_subgraph` calls in single-digit milliseconds without re-parsing ASTs, while immediately invalidating on any source or `.gitignore` edit.
 
-### Exposed Tools (~570 tokens total schema)
+### Exposed Tools & Antigravity MCP App
 - **`get_repo_map(root_dir, budget_tokens=1200, focus_file)`**: PageRank-ranked repository symbol outline.
 - **`get_file_skeleton(file_path, root_dir, style="ellipsis")`**: AST skeleton across Python, JS/TS, Go, and Rust with path-boundary enforcement when `root_dir` is set.
 - **`get_bounded_slice(file_path, contains, root_dir=".", context=2, max_chars=2000)`**: Focused line slices with elision notices.
 - **`get_symbol_subgraph(symbol_name, root_dir=".")`**: Definitions and referencing files for a symbol.
+- **`open_token_dashboard(root_dir=".")`**: Antigravity **MCP App** (`ui://antigravity-cheaper/dashboard.html`, `text/html;profile=mcp-app`) declaring `aux_pane` and `global` entrypoints. Returns plain-text summary for CLI clients and `structuredContent` for the interactive theme-aware HTML dashboard inside Antigravity App.
+
+### Live Verification (`agyc doctor`), TUI Pro (`agyc ui`), & Native Plugin
+- **`agy_doctor.py`**: End-to-end readiness checker that spawns real MCP stdio and `PreToolUse` hook subprocesses, checks rule sizes against Antigravity's 24 KB limit, detects broken PATH shims, and runs `agy plugin validate --strict`.
+- **`agy_tui.py`**: Optional Textual TUI Pro (`uv tool install ".[tui]"`) with 4 interactive tabs (**Overview**, **Doctor**, **Setup Wizard**, **Live Lab**) and a zero-dependency interactive stdlib fallback.
+- **`plugins/antigravity-cheaper/`**: Native Antigravity Plugin bundle (`plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md`, `skills/token-guard/SKILL.md`, `assets/logo.svg`).
 
 ---
 
