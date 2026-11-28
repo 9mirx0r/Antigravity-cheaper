@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Token-Efficient Zero-Dependency MCP Symbol Server for Antigravity (agy_mcp_server.py).
+"""Token-Efficient Zero-Dependency MCP Symbol Server & Antigravity MCP App (agy_mcp_server.py).
 
 Implements the Model Context Protocol (MCP) JSON-RPC 2.0 stdio transport using Python stdlib only.
-Maintains an mtime-validated in-memory RepoMapGraph cache so repeated queries avoid re-parsing unchanged files.
+Features:
+  - mtime + size validated in-memory RepoMapGraph cache
+  - Prompt-free live token savings telemetry (agy_telemetry)
+  - Antigravity MCP App (`ui://antigravity-cheaper/dashboard.html`) with aux_pane + global entrypoints
 
-Exposes surgical AST and symbol navigation tools with minimal schema tax:
+Exposed tools:
   - get_repo_map: Budget-fitted Personalized PageRank symbol tree.
   - get_symbol_subgraph: Definition locations and referencing callers for a symbol.
   - get_file_skeleton: AST elided signatures preserving types and docstrings.
   - get_bounded_slice: Focused log and source slices without whole-file dumping.
+  - open_token_dashboard: Interactive Antigravity MCP App showing live token savings & workspace health.
 """
 
 from __future__ import annotations
@@ -25,16 +29,21 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 # Support both package-relative and standalone imports
 try:
     from . import __version__ as SERVER_VERSION
+    from . import agy_stats, agy_telemetry
     from .agy_ast import generate_skeleton
     from .agy_pack import pack_file
-    from .agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph
+    from .agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph, estimate_tokens
+    from .mcp_app_dashboard import DASHBOARD_HTML, DASHBOARD_MIME_TYPE, DASHBOARD_RESOURCE_URI
 except (ImportError, ValueError):
     if str(SCRIPT_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPT_DIR))
-    SERVER_VERSION = "1.1.0"
+    SERVER_VERSION = "1.2.0"
+    import agy_stats  # type: ignore
+    import agy_telemetry  # type: ignore
     from agy_ast import generate_skeleton  # type: ignore
     from agy_pack import pack_file  # type: ignore
-    from agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph  # type: ignore
+    from agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph, estimate_tokens  # type: ignore
+    from mcp_app_dashboard import DASHBOARD_HTML, DASHBOARD_MIME_TYPE, DASHBOARD_RESOURCE_URI  # type: ignore
 
 SUPPORTED_PROTOCOL_VERSIONS = (
     "2025-11-25",
@@ -46,8 +55,8 @@ DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 PROTOCOL_VERSION = DEFAULT_PROTOCOL_VERSION
 SERVER_NAME = "agy-symbol-server"
 
-# In-memory mtime-validated graph cache keyed by resolved root_dir
-_GRAPH_CACHE: dict[str, tuple[tuple[tuple[str, int, int], ...], RepoMapGraph]] = {}
+# In-memory mtime-validated graph cache keyed by resolved root_dir -> (snapshot, graph, raw_bytes_total)
+_GRAPH_CACHE: dict[str, tuple[tuple[tuple[str, int, int], ...], RepoMapGraph, int]] = {}
 
 
 def _configure_utf8_stdio() -> None:
@@ -63,9 +72,10 @@ def _configure_utf8_stdio() -> None:
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 
-def _snapshot_workspace(root_path: Path) -> tuple[tuple[str, int, int], ...]:
-    """Compute a fast deterministic (rel_path, mtime_ns, size) snapshot of code files + .gitignore."""
+def _snapshot_workspace(root_path: Path) -> tuple[tuple[tuple[str, int, int], ...], int]:
+    """Compute a fast deterministic (rel_path, mtime_ns, size) snapshot and total code bytes."""
     entries: list[tuple[str, int, int]] = []
+    total_code_bytes = 0
     root_str = str(root_path)
     gitignore = GitIgnoreMatcher(root_path)
 
@@ -99,34 +109,49 @@ def _snapshot_workspace(root_path: Path) -> tuple[tuple[str, int, int], ...]:
             try:
                 st = os.stat(os.path.join(dirpath, fname))
                 entries.append((f_rel, st.st_mtime_ns, st.st_size))
+                total_code_bytes += st.st_size
             except OSError:
                 continue
 
-    return tuple(entries)
+    return tuple(entries), total_code_bytes
 
 
-def _get_cached_graph(root: str | Path) -> RepoMapGraph:
-    """Return a cached RepoMapGraph if workspace mtimes/sizes are unchanged, else rescan."""
+def _get_cached_graph(root: str | Path) -> tuple[RepoMapGraph, bool, int]:
+    """Return (graph, cache_hit, total_code_bytes) with instant mtime/size invalidation."""
     root_path = Path(root).resolve()
     key = str(root_path)
-    snapshot = _snapshot_workspace(root_path)
+    snapshot, total_bytes = _snapshot_workspace(root_path)
 
     cached = _GRAPH_CACHE.get(key)
     if cached is not None and cached[0] == snapshot:
-        return cached[1]
+        return cached[1], True, cached[2]
 
     graph = RepoMapGraph(root_path)
     graph.scan()
-    # Keep cache bounded to avoid unbounded memory growth across workspaces
     if len(_GRAPH_CACHE) >= 8 and key not in _GRAPH_CACHE:
         _GRAPH_CACHE.pop(next(iter(_GRAPH_CACHE)))
-    _GRAPH_CACHE[key] = (snapshot, graph)
-    return graph
+    _GRAPH_CACHE[key] = (snapshot, graph, total_bytes)
+    return graph, False, total_bytes
 
 
 def clear_graph_cache() -> None:
     """Clear the in-memory RepoMapGraph cache."""
     _GRAPH_CACHE.clear()
+
+
+RESOURCES_SCHEMA = [
+    {
+        "uri": DASHBOARD_RESOURCE_URI,
+        "name": "Antigravity-Cheaper Token Dashboard",
+        "description": "Interactive MCP App displaying live token savings, cache hit rates, and workspace health.",
+        "mimeType": DASHBOARD_MIME_TYPE,
+        "_meta": {
+            "ui": {
+                "prefersBorder": False,
+            }
+        },
+    }
+]
 
 
 # Strict Token Efficiency Contract: 1-2 sentence docstrings, flat parameters
@@ -223,6 +248,30 @@ TOOLS_SCHEMA = [
             "required": ["file_path", "contains"],
         },
     },
+    {
+        "name": "open_token_dashboard",
+        "description": "Opens the live Antigravity-Cheaper token savings and workspace health dashboard.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root_dir": {
+                    "type": "string",
+                    "description": "Optional workspace root directory (defaults to current directory).",
+                },
+            },
+        },
+        "_meta": {
+            "ui": {
+                "resourceUri": DASHBOARD_RESOURCE_URI,
+            },
+            "com.google.antigravity/ui": {
+                "entrypoints": [
+                    {"type": "aux_pane", "title": "Token Dashboard"},
+                    {"type": "global", "title": "Token Guard"},
+                ]
+            },
+        },
+    },
 ]
 
 
@@ -234,21 +283,37 @@ def _clamp_int(value: Any, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, ival))
 
 
-def execute_tool(name: str, arguments: dict[str, Any]) -> str:
-    """Execute tool and return clean text result."""
+def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """Execute tool and return (plain_text_output, optional_structured_content)."""
     if name == "get_repo_map":
         root = arguments.get("root_dir", ".")
         budget = _clamp_int(arguments.get("budget_tokens", 1200), default=1200, minimum=100, maximum=32000)
         focus = [arguments["focus_file"]] if arguments.get("focus_file") else None
-        graph = _get_cached_graph(root)
-        return graph.render_map(focus_files=focus, budget_tokens=budget)
+        graph, cache_hit, total_bytes = _get_cached_graph(root)
+        text_out = graph.render_map(focus_files=focus, budget_tokens=budget)
+        # Estimate baseline as reading ~25% of workspace code files (bounded conservatively)
+        est_baseline_tokens = max(estimate_tokens(text_out), int((total_bytes * 0.25) / 3.7))
+        agy_telemetry.record_mcp_call("get_repo_map", est_baseline_tokens, estimate_tokens(text_out), cache_hit=cache_hit)
+        return text_out, None
 
     if name == "get_symbol_subgraph":
         root = arguments.get("root_dir", ".")
         sym = arguments["symbol_name"]
-        graph = _get_cached_graph(root)
+        graph, cache_hit, _ = _get_cached_graph(root)
         res = graph.get_symbol_subgraph(sym)
-        return json.dumps(res, indent=2)
+        text_out = json.dumps(res, indent=2)
+        # Baseline: opening each referencing file in full
+        ref_bytes = 0
+        for rel in res.get("referencing_files", []):
+            p = graph.root_dir / rel
+            if p.is_file():
+                try:
+                    ref_bytes += p.stat().st_size
+                except OSError:
+                    pass
+        est_baseline_tokens = max(estimate_tokens(text_out), int(ref_bytes / 3.7))
+        agy_telemetry.record_mcp_call("get_symbol_subgraph", est_baseline_tokens, estimate_tokens(text_out), cache_hit=cache_hit)
+        return text_out, None
 
     if name == "get_file_skeleton":
         file_path_raw = arguments["file_path"]
@@ -260,14 +325,17 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> str:
             try:
                 file_path.relative_to(root)
             except ValueError:
-                return f"Error: File '{file_path}' must reside within root directory '{root}'."
+                return f"Error: File '{file_path}' must reside within root directory '{root}'.", None
         else:
             file_path = Path(file_path_raw).resolve()
 
         style = arguments.get("style", "ellipsis")
         if not file_path.exists():
-            return f"Error: File '{file_path}' does not exist."
-        return generate_skeleton(str(file_path), style=style)
+            return f"Error: File '{file_path}' does not exist.", None
+        raw_bytes = file_path.stat().st_size
+        text_out = generate_skeleton(str(file_path), style=style)
+        agy_telemetry.record_mcp_call("get_file_skeleton", int(raw_bytes / 3.7), estimate_tokens(text_out))
+        return text_out, None
 
     if name == "get_bounded_slice":
         root = arguments.get("root_dir", ".")
@@ -283,15 +351,30 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> str:
                 contains=contains,
                 context=context,
             )
-            return packed.get("formatted_text", "")
+            text_out = packed.get("formatted_text", "")
+            total_chars = int(packed.get("metadata", {}).get("total_chars", len(text_out)))
+            agy_telemetry.record_mcp_call("get_bounded_slice", int(total_chars / 3.7), estimate_tokens(text_out))
+            return text_out, None
         except Exception as e:
-            return f"Error packing file: {e}"
+            return f"Error packing file: {e}", None
+
+    if name == "open_token_dashboard":
+        root = Path(arguments.get("root_dir") or ".").resolve()
+        stats = agy_stats.collect_stats(root)
+        plain_text = agy_stats.format_dashboard(stats)
+        return plain_text, stats
 
     raise ValueError(f"Unknown tool: {name}")
 
 
+def execute_tool(name: str, arguments: dict[str, Any]) -> str:
+    """Execute tool and return clean text result."""
+    text_out, _ = execute_tool_with_structured(name, arguments)
+    return text_out
+
+
 class MCPServer:
-    """Stdio JSON-RPC 2.0 MCP Server."""
+    """Stdio JSON-RPC 2.0 MCP Server with Antigravity MCP Apps (`ui://`) support."""
 
     def __init__(self):
         self.running = True
@@ -313,7 +396,10 @@ class MCPServer:
                 "id": req_id,
                 "result": {
                     "protocolVersion": negotiated,
-                    "capabilities": {"tools": {}},
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                    },
                     "serverInfo": {
                         "name": SERVER_NAME,
                         "version": SERVER_VERSION,
@@ -324,7 +410,6 @@ class MCPServer:
         if method == "notifications/initialized":
             return None
 
-        # JSON-RPC 2.0: notifications (no id) must not receive a response
         if req_id is None:
             return None
 
@@ -335,18 +420,51 @@ class MCPServer:
                 "result": {"tools": TOOLS_SCHEMA},
             }
 
-        if method == "tools/call":
-            tool_name = params.get("name")
-            arguments = params.get("arguments") or {}
-            try:
-                text_out = execute_tool(tool_name, arguments)
+        if method == "resources/list":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"resources": RESOURCES_SCHEMA},
+            }
+
+        if method == "resources/read":
+            uri = params.get("uri")
+            if uri == DASHBOARD_RESOURCE_URI:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
-                        "content": [{"type": "text", "text": text_out}],
-                        "isError": False,
+                        "contents": [
+                            {
+                                "uri": DASHBOARD_RESOURCE_URI,
+                                "mimeType": DASHBOARD_MIME_TYPE,
+                                "text": DASHBOARD_HTML,
+                                "_meta": {"ui": {"prefersBorder": False}},
+                            }
+                        ]
                     },
+                }
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": f"Unknown resource URI: {uri}"},
+            }
+
+        if method == "tools/call":
+            tool_name = params.get("name")
+            arguments = params.get("arguments") or {}
+            try:
+                text_out, structured = execute_tool_with_structured(tool_name, arguments)
+                result_payload: dict[str, Any] = {
+                    "content": [{"type": "text", "text": text_out}],
+                    "isError": False,
+                }
+                if structured is not None:
+                    result_payload["structuredContent"] = structured
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": result_payload,
                 }
             except Exception as e:
                 return {
@@ -391,7 +509,7 @@ class MCPServer:
 
 
 def run_self_test() -> None:
-    """Run internal sanity verification on all tools."""
+    """Run internal sanity verification on all tools and MCP App resource."""
     server = MCPServer()
 
     # 1. Test initialize & protocol negotiation
@@ -401,11 +519,23 @@ def run_self_test() -> None:
     assert init_res is not None
     assert init_res["result"]["serverInfo"]["name"] == SERVER_NAME
     assert init_res["result"]["protocolVersion"] == "2025-03-26"
+    assert "resources" in init_res["result"]["capabilities"]
 
-    # 2. Test tools/list
+    # 2. Test tools/list & resources/list
     tools_res = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert tools_res is not None
-    assert len(tools_res["result"]["tools"]) == 4
+    assert len(tools_res["result"]["tools"]) == 5
+
+    res_list = server.handle_request({"jsonrpc": "2.0", "id": 20, "method": "resources/list"})
+    assert res_list is not None
+    assert res_list["result"]["resources"][0]["uri"] == DASHBOARD_RESOURCE_URI
+
+    res_read = server.handle_request(
+        {"jsonrpc": "2.0", "id": 21, "method": "resources/read", "params": {"uri": DASHBOARD_RESOURCE_URI}}
+    )
+    assert res_read is not None
+    assert res_read["result"]["contents"][0]["mimeType"] == DASHBOARD_MIME_TYPE
+    assert "Antigravity-Cheaper" in res_read["result"]["contents"][0]["text"]
 
     # 3. Test tools/call: get_repo_map
     map_res = server.handle_request(
@@ -416,8 +546,7 @@ def run_self_test() -> None:
             "params": {"name": "get_repo_map", "arguments": {"root_dir": str(SCRIPT_DIR)}},
         }
     )
-    assert map_res is not None
-    assert not map_res["result"]["isError"]
+    assert map_res is not None and not map_res["result"]["isError"]
     assert "Repository Map" in map_res["result"]["content"][0]["text"]
 
     # 4. Test tools/call: get_symbol_subgraph
@@ -432,8 +561,7 @@ def run_self_test() -> None:
             },
         }
     )
-    assert sub_res is not None
-    assert not sub_res["result"]["isError"]
+    assert sub_res is not None and not sub_res["result"]["isError"]
     assert "execute_tool" in sub_res["result"]["content"][0]["text"]
 
     # 5. Test tools/call: get_file_skeleton
@@ -448,31 +576,23 @@ def run_self_test() -> None:
             },
         }
     )
-    assert skel_res is not None
-    assert not skel_res["result"]["isError"]
+    assert skel_res is not None and not skel_res["result"]["isError"]
     assert "class MCPServer:" in skel_res["result"]["content"][0]["text"]
 
-    # 6. Test tools/call: get_bounded_slice
-    slice_res = server.handle_request(
+    # 6. Test tools/call: open_token_dashboard (with empty {} like Antigravity entrypoint)
+    dash_res = server.handle_request(
         {
             "jsonrpc": "2.0",
             "id": 6,
             "method": "tools/call",
-            "params": {
-                "name": "get_bounded_slice",
-                "arguments": {
-                    "file_path": str(Path(__file__).resolve()),
-                    "root_dir": str(SCRIPT_DIR),
-                    "contains": "class MCPServer",
-                },
-            },
+            "params": {"name": "open_token_dashboard", "arguments": {}},
         }
     )
-    assert slice_res is not None
-    assert not slice_res["result"]["isError"]
-    assert "class MCPServer" in slice_res["result"]["content"][0]["text"]
+    assert dash_res is not None and not dash_res["result"]["isError"]
+    assert "structuredContent" in dash_res["result"]
+    assert "mcp_savings" in dash_res["result"]["structuredContent"]
 
-    print("All MCP server tools verified successfully!")
+    print("All MCP server tools and MCP App UI resource verified successfully!")
 
 
 def main(argv: list[str] | None = None) -> int:

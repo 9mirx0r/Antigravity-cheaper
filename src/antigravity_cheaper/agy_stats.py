@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__, agy_cache_advisor, agy_ledger
+from . import __version__, agy_cache_advisor, agy_ledger, agy_telemetry
 from .agy_repomap import DEFAULT_IGNORES
 
 SOURCE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs"}
@@ -101,6 +101,9 @@ def collect_stats(root_dir: Path) -> dict[str, Any]:
             except Exception:
                 pass
 
+    # 6. Live MCP Token Savings Telemetry
+    mcp_savings = agy_telemetry.get_savings_summary()
+
     return {
         "version": __version__,
         "root": str(root_dir),
@@ -118,6 +121,7 @@ def collect_stats(root_dir: Path) -> dict[str, Any]:
             "file": ledger_file_used,
             "summary": ledger_summary,
         },
+        "mcp_savings": mcp_savings,
     }
 
 
@@ -179,11 +183,30 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     else:
         lines.append("  Telemetry Ledger: [NO DATA] Run benchmarks or 'agyc ledger' to record telemetry")
 
+    # Live MCP Savings
+    mcp = stats.get("mcp_savings") or {}
+    lines.append("-" * 66)
+    if mcp.get("calls_total", 0) > 0:
+        lines.append(
+            f"  Live MCP Savings: {mcp['calls_total']:,} calls | "
+            f"{mcp['tokens_saved']:,} tokens saved ({mcp.get('reduction_pct', 0.0):.1f}%)"
+        )
+        lines.append(
+            f"    - Graph Cache:  {mcp.get('cache_hit_rate_pct', 0.0):.1f}% hit "
+            f"({mcp.get('cache_hits', 0)} hits / {mcp.get('cache_misses', 0)} misses)"
+        )
+        lines.append(
+            f"    - Est. Saved:   ${mcp.get('estimated_usd_saved_flash', 0.0):.4f} (Flash) | "
+            f"${mcp.get('estimated_usd_saved_pro', 0.0):.4f} (Pro)"
+        )
+    else:
+        lines.append("  Live MCP Savings: [NO CALLS YET] Connect agy-symbol-server in Antigravity")
+
     lines.append("=" * 66)
     lines.append("  Quick Actions:")
-    lines.append("    agyc map --root . --budget 1000 | Generate PageRank symbol map")
-    lines.append("    agyc cache --root .             | Analyze Gemini cache eligibility")
-    lines.append("    agyc setup --mode uv            | Register MCP server with uv")
+    lines.append("    agyc ui                         | Launch TUI Pro dashboard & setup wizard")
+    lines.append("    agyc doctor                     | Verify 100% live Antigravity readiness")
+    lines.append("    agyc setup --all --mode auto    | Configure MCP, Hook, Rule & Skill")
     lines.append("=" * 66)
     return "\n".join(lines)
 

@@ -13,6 +13,7 @@ Zero external dependencies. Run directly with:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import time
@@ -432,6 +433,19 @@ def run_benchmark() -> dict[str, Any]:
 
     with tempfile.TemporaryDirectory(prefix="agy_bench_") as tmp:
         sandbox = Path(tmp)
+        old_tel = os.environ.get("AGY_CHEAPER_TELEMETRY_PATH")
+        os.environ["AGY_CHEAPER_TELEMETRY_PATH"] = str(sandbox / "bench_telemetry.json")
+        try:
+            return _run_benchmark_in_sandbox(sandbox, mcp_schema_tokens)
+        finally:
+            if old_tel is None:
+                os.environ.pop("AGY_CHEAPER_TELEMETRY_PATH", None)
+            else:
+                os.environ["AGY_CHEAPER_TELEMETRY_PATH"] = old_tel
+
+
+def _run_benchmark_in_sandbox(sandbox: Path, mcp_schema_tokens: int) -> dict[str, Any]:
+    if True:
         polyglot = _generate_polyglot_workspace(sandbox)
         all_poly_files = [p for group in polyglot.values() for p in group]
         total_poly_loc = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in all_poly_files)
