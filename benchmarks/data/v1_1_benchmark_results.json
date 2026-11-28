@@ -1,0 +1,105 @@
+{
+  "version": "1.1.0",
+  "methodology": {
+    "token_estimator": "agy_repomap.estimate_tokens (~3.7 chars/token BPE code heuristic)",
+    "mcp_schema_tax_tokens_per_turn": 573,
+    "prefix_lock_tokens": 2857,
+    "pricing_per_1m_usd": {
+      "gemini_flash": {
+        "uncached_input": 0.15,
+        "cached_input": 0.015,
+        "output": 0.6
+      },
+      "gemini_pro": {
+        "uncached_input": 1.25,
+        "cached_input": 0.125,
+        "output": 5.0
+      }
+    }
+  },
+  "workloads": {
+    "w1_polyglot_exploration": {
+      "description": "48-module polyglot codebase (4,284 LOC across Python, TS, Go, Rust)",
+      "baseline_chars": 41695,
+      "baseline_raw_tokens": 11269,
+      "cheaper_chars": 10621,
+      "cheaper_raw_tokens": 2871,
+      "cheaper_with_schema_tax_tokens": 3444,
+      "raw_token_delta_pct": -69.4
+    },
+    "w2_polyglot_ast_interfaces": {
+      "description": "4 multi-language modules (Python, TS multiline, Go multiline, Rust lifetimes)",
+      "baseline_chars": 10006,
+      "baseline_raw_tokens": 2705,
+      "cheaper_chars": 3730,
+      "cheaper_raw_tokens": 1009,
+      "raw_token_delta_pct": -62.7,
+      "body_leaks_detected": 0
+    },
+    "w3_massive_ci_log_triage": {
+      "description": "14,968-line ANSI CI failure log (1381 KB)",
+      "baseline_full_log_raw_tokens": 382318,
+      "baseline_capped_2500_lines_raw_tokens": 63852,
+      "cheaper_packed_plus_expand_raw_tokens": 1372,
+      "delta_vs_full_log_pct": -99.6,
+      "delta_vs_capped_2500_pct": -97.9
+    },
+    "w4_self_audit_src": {
+      "description": "Production package src/antigravity_cheaper (16 Python modules)",
+      "baseline_chars": 223395,
+      "baseline_raw_tokens": 60378,
+      "cheaper_chars": 28529,
+      "cheaper_raw_tokens": 7711,
+      "cheaper_with_schema_tax_tokens": 8284,
+      "raw_token_delta_pct": -86.3
+    }
+  },
+  "session_20_turns": {
+    "baseline": {
+      "total_raw_input_tokens": 3423848,
+      "uncached_input_tokens_at_70pct_cache": 1200084,
+      "cached_input_tokens_at_70pct_cache": 2223764,
+      "output_tokens": 13000,
+      "total_tokens_all": 3436848,
+      "effective_cache_hit_pct": 64.9
+    },
+    "antigravity_cheaper": {
+      "total_raw_input_tokens": 129320,
+      "uncached_input_tokens": 27854,
+      "cached_input_tokens": 101466,
+      "output_tokens": 10400,
+      "total_tokens_all": 139720,
+      "effective_cache_hit_pct": 78.5,
+      "mcp_schema_tax_included_total": 11460
+    },
+    "deltas": {
+      "raw_input_tokens_pct": -96.2,
+      "total_tokens_pct": -95.9,
+      "cost_vs_baseline_no_cache_flash_pct": -97.7,
+      "cost_vs_baseline_70pct_cache_flash_pct": -94.6,
+      "cost_vs_baseline_no_cache_pro_pct": -97.7,
+      "cost_vs_baseline_70pct_cache_pro_pct": -94.6
+    },
+    "costs_usd": {
+      "baseline_no_cache": {
+        "flash_usd": 0.521377,
+        "pro_usd": 4.34481
+      },
+      "baseline_implicit_70pct_cache": {
+        "flash_usd": 0.221169,
+        "pro_usd": 1.843075
+      },
+      "antigravity_cheaper_v1_1": {
+        "flash_usd": 0.01194,
+        "pro_usd": 0.099501
+      }
+    }
+  },
+  "runtime_latency_ms": {
+    "mcp_get_repo_map_cold_48_files_ms": 88.02,
+    "mcp_get_repo_map_warm_cached_ms": 7.92,
+    "mcp_cache_speedup_x": 11.1,
+    "ast_4_polyglot_files_ms": 5.8,
+    "pack_and_expand_15k_line_log_ms": 151.32
+  }
+}

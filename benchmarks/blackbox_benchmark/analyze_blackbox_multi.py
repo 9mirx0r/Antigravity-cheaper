@@ -137,17 +137,26 @@ def analyze_transcript(transcript_path: str, label: str) -> dict:
 
 
 def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Analyze Operation Blackbox multi-run replication transcripts")
+    parser.add_argument("--run1-baseline", default="", help="Path to Run 1 baseline transcript JSONL")
+    parser.add_argument("--run1-cheaper", default="", help="Path to Run 1 cheaper transcript JSONL")
+    parser.add_argument("--run2-baseline", default="", help="Path to Run 2 baseline transcript JSONL")
+    parser.add_argument("--run2-cheaper", default="", help="Path to Run 2 cheaper transcript JSONL")
+    args = parser.parse_args()
+
     runs = {
-        "run1_baseline": r"C:\Users\emir\.gemini\antigravity\brain\a64c4855-e601-41e9-8996-dfe6b54b8c5f\.system_generated\logs\transcript.jsonl",
-        "run1_cheaper": r"C:\Users\emir\.gemini\antigravity\brain\ca2f313f-68a1-4ad9-8e1d-65ded077ece1\.system_generated\logs\transcript.jsonl",
-        "run2_baseline": r"C:\Users\emir\.gemini\antigravity\brain\f6bd3e44-5042-488c-ac2b-f6bd7ca0b5a6\.system_generated\logs\transcript.jsonl",
-        "run2_cheaper": r"C:\Users\emir\.gemini\antigravity\brain\b68f2a49-61a8-4d0b-ac52-cb53fd88bf80\.system_generated\logs\transcript.jsonl",
+        "run1_baseline": args.run1_baseline,
+        "run1_cheaper": args.run1_cheaper,
+        "run2_baseline": args.run2_baseline,
+        "run2_cheaper": args.run2_cheaper,
     }
 
-    missing = [v for v in runs.values() if not Path(v).exists()]
+    missing = [k for k, v in runs.items() if not v or not Path(v).exists()]
     if missing:
-        print(f"Notice: {len(missing)} benchmark transcript(s) not found on this machine.")
-        print("Provide local transcript JSONL paths to run replication analysis.")
+        print(f"Notice: {len(missing)} benchmark transcript path(s) missing ({', '.join(missing)}).")
+        print("Provide local transcript JSONL paths via --run1-baseline/--run1-cheaper/--run2-baseline/--run2-cheaper.")
         return
 
     data = {k: analyze_transcript(v, k) for k, v in runs.items()}
