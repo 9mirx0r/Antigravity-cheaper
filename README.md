@@ -26,7 +26,7 @@ In multi-turn coding and debugging sessions, agent context windows degrade fast:
 
 | Component | What it does | Efficiency Guarantee |
 | :--- | :--- | :--- |
-| **Cached MCP Symbol Server** (`agy-mcp-server`) | Stdio JSON-RPC 2.0 server (`2024-11-05`..`2025-11-25`) exposing `get_repo_map`, `get_file_skeleton`, `get_bounded_slice`, and `get_symbol_subgraph`. | **mtime + size graph cache** (`11.9x` warm speedup), **~573 tokens** total schema tax, **0 external deps**. |
+| **Cached MCP Symbol Server** (`agy-mcp-server`) | Stdio JSON-RPC 2.0 server (`2024-11-05`..`2025-11-25`) exposing `get_repo_map`, `get_file_skeleton`, `get_bounded_slice`, and `get_symbol_subgraph`. | **mtime + size graph cache** (`10.4x` warm speedup), **~573 tokens** total schema tax, **0 external deps**. |
 | **Polyglot AST Skeletonizer** (`agyc skeleton`) | Strips function/method bodies (`...`) across **Python, JavaScript, TypeScript, Go, and Rust** (including multi-line signatures & Rust lifetimes). | **-62.7% to -80.2%** raw tokens with **0 body leaks**. |
 | **PageRank RepoMap** (`agyc map`) | Builds a `.gitignore`-aware symbol reference graph and ranks files via Personalized PageRank (`d = 0.85`). | Fits large repos into a strict **1,200-token** budget. |
 | **PreToolUse Noise Sanitizer** (`agy-sanitize`) | Antigravity 2.0 `PreToolUse` hook blocking `cat`/`type`/`Get-Content` dumps, bounding `git log`, and tailing test runners (`pytest`, `uv run pytest`, `npm test`, `cargo test`, `go test`). | Saves full output to `.gemini/scratch/test_output.log` while **preserving exact exit codes** & machine pipelines. |
@@ -227,9 +227,9 @@ Modeled deterministically from the measured W1–W4 payloads across a 20-turn ex
 ### Local Runtime Latency (`v1.1.0`)
 
 - **CLI cold start (`agyc --version`)**: `51.2 ms` (down from `136.9 ms` via lazy command imports)
-- **MCP `get_repo_map` (48 polyglot files)**: `77.2 ms` cold -> **`6.5 ms` warm** (`11.9x` speedup via mtime + file-size graph cache)
-- **4-language AST skeletonization**: `4.0 ms` total
-- **15,000-line ANSI log sanitize + pack + SHA-256 expand**: `141.3 ms`
+- **MCP `get_repo_map` (48 polyglot files)**: `74.9 ms` cold -> **`7.2 ms` warm** (`10.4x` speedup via mtime + file-size graph cache)
+- **4-language AST skeletonization**: `4.2 ms` total
+- **15,000-line ANSI log sanitize + pack + SHA-256 expand**: `139.7 ms`
 
 <details>
 <summary>Historical Live-Agent Benchmark Ledgers (<code>benchmarks/data/</code>)</summary>

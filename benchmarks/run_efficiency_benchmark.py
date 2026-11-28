@@ -643,6 +643,7 @@ def run_benchmark() -> dict[str, Any]:
 
         base_out_tokens = 20 * 650   # 13,000 output + reasoning tokens
         chp_out_tokens = 20 * 520    # 10,400 output + reasoning tokens (-20% cleaner attention)
+        turn_by_turn: list[dict[str, int]] = []
 
         for turn_idx in range(20):
             # Baseline: linear history append -> O(N^2) cumulative input
@@ -673,6 +674,16 @@ def run_benchmark() -> dict[str, Any]:
                 chp_cached += hit_c
                 chp_uncached += turn_in_c - hit_c
             chp_hist += delta_c + 520
+
+            turn_by_turn.append(
+                {
+                    "turn": turn_idx + 1,
+                    "baseline_turn_input": turn_in_b,
+                    "baseline_cumulative_input": base_total_in,
+                    "cheaper_turn_input": turn_in_c,
+                    "cheaper_cumulative_input": chp_total_in,
+                }
+            )
 
         session_costs = {
             "baseline_no_cache": {
@@ -779,6 +790,7 @@ def run_benchmark() -> dict[str, Any]:
                     ),
                 },
                 "costs_usd": session_costs,
+                "turn_by_turn": turn_by_turn,
             },
             "runtime_latency_ms": {
                 "mcp_get_repo_map_cold_48_files_ms": round(mcp_cold_ms, 2),

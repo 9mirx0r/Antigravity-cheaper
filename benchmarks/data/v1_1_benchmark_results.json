@@ -93,13 +93,155 @@
         "flash_usd": 0.01194,
         "pro_usd": 0.099501
       }
-    }
+    },
+    "turn_by_turn": [
+      {
+        "turn": 1,
+        "baseline_turn_input": 7434,
+        "baseline_cumulative_input": 7434,
+        "cheaper_turn_input": 4292,
+        "cheaper_cumulative_input": 4292
+      },
+      {
+        "turn": 2,
+        "baseline_turn_input": 13718,
+        "baseline_cumulative_input": 21152,
+        "cheaper_turn_input": 6247,
+        "cheaper_cumulative_input": 10539
+      },
+      {
+        "turn": 3,
+        "baseline_turn_input": 17073,
+        "baseline_cumulative_input": 38225,
+        "cheaper_turn_input": 7776,
+        "cheaper_cumulative_input": 18315
+      },
+      {
+        "turn": 4,
+        "baseline_turn_input": 81575,
+        "baseline_cumulative_input": 119800,
+        "cheaper_turn_input": 9668,
+        "cheaper_cumulative_input": 27983
+      },
+      {
+        "turn": 5,
+        "baseline_turn_input": 86725,
+        "baseline_cumulative_input": 206525,
+        "cheaper_turn_input": 10838,
+        "cheaper_cumulative_input": 38821
+      },
+      {
+        "turn": 6,
+        "baseline_turn_input": 91175,
+        "baseline_cumulative_input": 297700,
+        "cheaper_turn_input": 4007,
+        "cheaper_cumulative_input": 42828
+      },
+      {
+        "turn": 7,
+        "baseline_turn_input": 155677,
+        "baseline_cumulative_input": 453377,
+        "cheaper_turn_input": 5213,
+        "cheaper_cumulative_input": 48041
+      },
+      {
+        "turn": 8,
+        "baseline_turn_input": 160527,
+        "baseline_cumulative_input": 613904,
+        "cheaper_turn_input": 6333,
+        "cheaper_cumulative_input": 54374
+      },
+      {
+        "turn": 9,
+        "baseline_turn_input": 164677,
+        "baseline_cumulative_input": 778581,
+        "cheaper_turn_input": 7333,
+        "cheaper_cumulative_input": 61707
+      },
+      {
+        "turn": 10,
+        "baseline_turn_input": 168127,
+        "baseline_cumulative_input": 946708,
+        "cheaper_turn_input": 8373,
+        "cheaper_cumulative_input": 70080
+      },
+      {
+        "turn": 11,
+        "baseline_turn_input": 232629,
+        "baseline_cumulative_input": 1179337,
+        "cheaper_turn_input": 4143,
+        "cheaper_cumulative_input": 74223
+      },
+      {
+        "turn": 12,
+        "baseline_turn_input": 236479,
+        "baseline_cumulative_input": 1415816,
+        "cheaper_turn_input": 5163,
+        "cheaper_cumulative_input": 79386
+      },
+      {
+        "turn": 13,
+        "baseline_turn_input": 239729,
+        "baseline_cumulative_input": 1655545,
+        "cheaper_turn_input": 6133,
+        "cheaper_cumulative_input": 85519
+      },
+      {
+        "turn": 14,
+        "baseline_turn_input": 244379,
+        "baseline_cumulative_input": 1899924,
+        "cheaper_turn_input": 7273,
+        "cheaper_cumulative_input": 92792
+      },
+      {
+        "turn": 15,
+        "baseline_turn_input": 247229,
+        "baseline_cumulative_input": 2147153,
+        "cheaper_turn_input": 8213,
+        "cheaper_cumulative_input": 101005
+      },
+      {
+        "turn": 16,
+        "baseline_turn_input": 249679,
+        "baseline_cumulative_input": 2396832,
+        "cheaper_turn_input": 3837,
+        "cheaper_cumulative_input": 104842
+      },
+      {
+        "turn": 17,
+        "baseline_turn_input": 253829,
+        "baseline_cumulative_input": 2650661,
+        "cheaper_turn_input": 4907,
+        "cheaper_cumulative_input": 109749
+      },
+      {
+        "turn": 18,
+        "baseline_turn_input": 255979,
+        "baseline_cumulative_input": 2906640,
+        "cheaper_turn_input": 5707,
+        "cheaper_cumulative_input": 115456
+      },
+      {
+        "turn": 19,
+        "baseline_turn_input": 257829,
+        "baseline_cumulative_input": 3164469,
+        "cheaper_turn_input": 6547,
+        "cheaper_cumulative_input": 122003
+      },
+      {
+        "turn": 20,
+        "baseline_turn_input": 259379,
+        "baseline_cumulative_input": 3423848,
+        "cheaper_turn_input": 7317,
+        "cheaper_cumulative_input": 129320
+      }
+    ]
   },
   "runtime_latency_ms": {
-    "mcp_get_repo_map_cold_48_files_ms": 88.02,
-    "mcp_get_repo_map_warm_cached_ms": 7.92,
-    "mcp_cache_speedup_x": 11.1,
-    "ast_4_polyglot_files_ms": 5.8,
-    "pack_and_expand_15k_line_log_ms": 151.32
+    "mcp_get_repo_map_cold_48_files_ms": 74.87,
+    "mcp_get_repo_map_warm_cached_ms": 7.23,
+    "mcp_cache_speedup_x": 10.4,
+    "ast_4_polyglot_files_ms": 4.2,
+    "pack_and_expand_15k_line_log_ms": 139.66
   }
 }
