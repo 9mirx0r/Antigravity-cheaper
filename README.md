@@ -1,121 +1,254 @@
-# Antigravity-Cheaper
-
 <p align="center">
-  <img src="assets/banner.png" alt="Antigravity Cheaper Banner" width="100%">
+  <img src="assets/banner.png" alt="Antigravity-Cheaper v1.1.0 Banner" width="100%">
 </p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg?style=flat-square)](https://www.python.org/)
-[![CI](https://github.com/9mirx0r/Antigravity-cheaper/actions/workflows/ci.yml/badge.svg)](https://github.com/9mirx0r/Antigravity-cheaper/actions)
-[![Release](https://img.shields.io/badge/Release-Automated-success.svg?style=flat-square)](https://github.com/9mirx0r/Antigravity-cheaper/releases)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="License: MIT"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%20--%203.14-3776AB.svg?style=flat-square&logo=python&logoColor=white" alt="Python 3.10-3.14"></a>
+  <a href="https://github.com/astral-sh/uv"><img src="https://img.shields.io/badge/uv-native-DE5FE9.svg?style=flat-square&logo=uv&logoColor=white" alt="uv native"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/Runtime%20Dependencies-0%20(stdlib)-2ea043.svg?style=flat-square" alt="Zero Dependencies"></a>
+  <a href="https://github.com/9mirx0r/Antigravity-cheaper/actions"><img src="https://github.com/9mirx0r/Antigravity-cheaper/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
 
-Context optimization toolkit and FastMCP symbol server for **Google Antigravity** and **Gemini coding agents**.
-
-In multi-turn coding sessions, agent context windows degrade rapidly. Unbounded file reading and massive terminal crash dumps cause quadratic token growth ($O(N^2)$), dilute model reasoning, and blow through API quotas.
-
-**Antigravity-Cheaper** provides progressive disclosure tools, AST skeletonization, and prompt cache preservation to maintain high reasoning accuracy while reducing token overhead.
+<p align="center">
+  <strong>Zero-dependency progressive disclosure toolkit &amp; cached stdio MCP symbol server for Google Antigravity and Gemini coding agents.</strong>
+</p>
 
 ---
 
-## Key Features
+## Why Antigravity-Cheaper?
 
-- **Unified Umbrella CLI (`agyc` / `agy-cheaper`)**: Single executable giving access to all progressive disclosure subcommands (`agyc map`, `agyc skeleton`, `agyc pack`, `agyc memory`, `agyc server`, `agyc setup`, `agyc cache`, `agyc stats`).
-- **FastMCP Auto-Setup Wizard (`agyc setup` / `agy-setup`)**: Auto-detects and registers the symbol server in Antigravity, Cursor, and Claude Desktop configurations with dry-run support.
-- **Gemini Context Caching Advisor (`agyc cache` / `agy-cache`)**: Calculates frozen prefix token volume against Gemini 2.5/3.x thresholds (2,048 tokens), verifying eligibility for the 90% prompt cache discount.
-- **Real-Time Workspace Dashboard (`agyc stats` / `agy-stats`)**: Visual terminal card tracking module coverage, SQLite memory records, Merkle roots, and ledger financials.
-- **AST Skeletonizer (`agy_ast.py`)**: Multi-language parser for **Python, JavaScript, TypeScript, Go, and Rust**. Strips implementation bodies with `...`, exposing function signatures, types, structs, and traits in under 50 tokens per file.
-- **PreToolUse Noise Sanitizer (`noise_sanitizer.py`)**: Intercepts commands and filters terminal output to enforce token discipline, wrapping verbose test runners to bounded logs with Never-Worse token guarantees.
-- **Personalized PageRank RepoMap (`agy_repomap.py`)**: Builds an in-memory symbol reference graph respecting `.gitignore` rules and ranks definitions using PageRank, fitting the workspace structure into a strict token budget (default: 1,200 tokens).
-- **FastMCP Symbol Server (`agy_mcp_server.py`)**: Lightweight stdio Model Context Protocol (MCP) server with native UTF-8 and strict JSON-RPC 2.0 compliance, exposing surgical discovery tools (`get_repo_map`, `get_file_skeleton`, `get_bounded_slice`, `get_symbol_subgraph`).
-- **Prompt Cache Prefix Locking (`agy_prefix_lock.py`)**: Merkle SHA-256 validation of system instructions, project files, and persistent memories to maximize Gemini Context Caching (>85% cache hit rate).
-- **Bounded Error Slicing (`agy_pack.py`)**: Intercepts verbose test logs and compiler outputs, extracting only the relevant failure frames and context lines with SHA-256 integrity validation, suppressing 90%+ of terminal noise.
-- **Auditable Telemetry Ledger (`agy_ledger.py`)**: Transparent JSONL ledger recording exact token usage, cache hits, wall-clock time, and cost per accepted outcome across Gemini 2.5 and 3.x models.
+In multi-turn coding and debugging sessions, agent context windows degrade fast: reading full source files across a codebase and ingesting multi-thousand-line terminal crash dumps creates **quadratic token growth ($O(N^2)$)**, dilutes model attention, breaks prompt cache prefixes, and burns API quotas.
+
+**Antigravity-Cheaper** sits between your local workspace and the agent to enforce **4-layer progressive disclosure** in **100% pure Python standard library** (zero third-party runtime dependencies, instant `uv tool` installs, and single-digit-millisecond cached MCP queries).
+
+### Core Capabilities
+
+| Component | What it does | Efficiency Guarantee |
+| :--- | :--- | :--- |
+| **Cached MCP Symbol Server** (`agy-mcp-server`) | Stdio JSON-RPC 2.0 server (`2024-11-05`..`2025-11-25`) exposing `get_repo_map`, `get_file_skeleton`, `get_bounded_slice`, and `get_symbol_subgraph`. | **mtime + size graph cache** (`11.9x` warm speedup), **~573 tokens** total schema tax, **0 external deps**. |
+| **Polyglot AST Skeletonizer** (`agyc skeleton`) | Strips function/method bodies (`...`) across **Python, JavaScript, TypeScript, Go, and Rust** (including multi-line signatures & Rust lifetimes). | **-62.7% to -80.2%** raw tokens with **0 body leaks**. |
+| **PageRank RepoMap** (`agyc map`) | Builds a `.gitignore`-aware symbol reference graph and ranks files via Personalized PageRank (`d = 0.85`). | Fits large repos into a strict **1,200-token** budget. |
+| **PreToolUse Noise Sanitizer** (`agy-sanitize`) | Antigravity 2.0 `PreToolUse` hook blocking `cat`/`type`/`Get-Content` dumps, bounding `git log`, and tailing test runners (`pytest`, `uv run pytest`, `npm test`, `cargo test`, `go test`). | Saves full output to `.gemini/scratch/test_output.log` while **preserving exact exit codes** & machine pipelines. |
+| **Bounded Slicer & Handoff** (`agyc pack` / `handoff`) | Single-pass SHA-256 slicing (`--contains` + context + deduplicated failures), verified range expansion, and a 2-recovery circuit breaker. | **-97.9% to -99.6%** raw tokens on 15k-line CI failure logs. |
+| **Merkle Prefix Lock & Cache Advisor** (`agyc lock` / `cache`) | Canonicalizes (`NFC` + `\n`) rules (`AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`), memory, and RepoMap for Gemini's context caching threshold (`>= 2,048` tokens). | Preserves warm Gemini cache prefix across turns. |
+| **Zero-Tax Memory & Ledger** (`agyc memory` / `ledger`) | Local SQLite + FTS5/BM25 project memory and prompt-free JSONL token/cost accounting (`agyc stats`). | **0 MCP schema tax** for project memory. |
 
 ---
 
 ## Architecture
 
 <p align="center">
-  <img src="assets/architecture.png" alt="System Architecture & Data Flow" width="100%">
+  <img src="assets/architecture.png" alt="System Architecture & Progressive Disclosure Pipeline" width="100%">
 </p>
 
-The toolkit introduces a progressive disclosure filter between the local workspace and the agent's context window:
-
-1. **Level 0 (Workspace Map)**: The agent inspects `get_repo_map` to understand project hierarchy without loading file bodies.
-2. **Level 1 (AST Skeletons)**: When a module is needed, `get_file_skeleton` supplies interface definitions.
-3. **Level 2 (Bounded Slices)**: Targeted edits use `get_bounded_slice` around exact line ranges identified via `grep_search`.
-4. **Level 3 (Prefix Invariants)**: System prompts and static guidelines are locked as a frozen prefix to trigger Gemini's 90% cached token discount.
+1. **Level 0 — Workspace Map**: `get_repo_map` ranks modules via Personalized PageRank within a fixed token budget.
+2. **Level 1 — AST Skeletons**: `get_file_skeleton` exposes signatures, types, structs, traits, and docstrings without implementation bodies.
+3. **Level 2 — Bounded Slices**: `get_bounded_slice` / `agyc pack` isolates exact failure frames and surrounding context with SHA-256 verification.
+4. **Level 3 — Frozen Prefix**: Static project rules, persistent memories, and RepoMap are canonicalized to maintain high Gemini context cache hit rates.
 
 ---
 
 ## Quickstart
 
-### 1. Installation
+### 1. Install (with `uv` or `pip`)
+
+#### Option A — Global CLI Tools via `uv tool` (Recommended)
+
+Installs `agyc`, `agy-mcp-server`, `agy-repomap`, `agy-ast`, `agy-sanitize`, and all sub-commands directly onto your `PATH` with **zero third-party runtime dependencies**:
+
+```bash
+# Directly from GitHub
+uv tool install git+https://github.com/9mirx0r/Antigravity-cheaper.git
+
+# Or from a local clone
+git clone https://github.com/9mirx0r/Antigravity-cheaper.git
+cd Antigravity-cheaper
+uv tool install .
+
+# Optional backward-compatible syntax (`mcp` is a zero-dependency extra):
+uv tool install ".[mcp]"
+```
+
+#### Option B — Project / Virtualenv via `uv`
 
 ```bash
 git clone https://github.com/9mirx0r/Antigravity-cheaper.git
 cd Antigravity-cheaper
-pip install -e ".[dev,mcp]"
+
+# Sync with dev dependencies (pytest, ruff, build, twine)
+uv sync --group dev
+
+# Or editable install into an existing virtualenv
+uv pip install -e .
 ```
 
-### 2. Configure Antigravity MCP
- 
-Run the auto-setup wizard to register `agy-symbol-server` automatically:
+#### Option C — Standard `pip`
 
 ```bash
-agy setup
+git clone https://github.com/9mirx0r/Antigravity-cheaper.git
+cd Antigravity-cheaper
+pip install -e ".[dev]"
 ```
 
-*(Or configure manually in your MCP settings file):*
+---
+
+### 2. Configure Antigravity MCP (`agy-symbol-server`)
+
+Use the built-in setup wizard — automatically detects **Antigravity 2.0 Global** (`~/.gemini/config/mcp_config.json`), **Workspace** (`.agents/mcp_config.json`), legacy IDE config, Cursor, and Claude Desktop:
+
+```bash
+# Preview target config files without writing
+agyc setup --mode auto --dry-run
+
+# Register globally installed `agy-mcp-server` (after `uv tool install .`)
+agyc setup --tool
+
+# Or register via `uv run --directory <repo>`
+agyc setup --uv --project-dir /path/to/Antigravity-cheaper
+
+# Or register via a specific Python binary
+agyc setup --python python3
+```
+
+<details>
+<summary>Manual JSON configuration snippets (<code>~/.gemini/config/mcp_config.json</code> or <code>.agents/mcp_config.json</code>)</summary>
+
+**Option 1 — Globally installed tool (`uv tool install .` — fastest startup):**
+
+```json
+{
+  "mcpServers": {
+    "agy-symbol-server": {
+      "command": "agy-mcp-server",
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}
+```
+
+**Option 2 — On-demand via `uv run`:**
+
+```json
+{
+  "mcpServers": {
+    "agy-symbol-server": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "/path/to/Antigravity-cheaper",
+        "python",
+        "-m",
+        "antigravity_cheaper.agy_mcp_server"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}
+```
+
+**Option 3 — Standard Python:**
 
 ```json
 {
   "mcpServers": {
     "agy-symbol-server": {
       "command": "python",
-      "args": ["-m", "antigravity_cheaper.agy_mcp_server"]
+      "args": ["-m", "antigravity_cheaper.agy_mcp_server"],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
     }
   }
 }
 ```
 
+</details>
+
+---
+
 ### 3. Unified CLI (`agyc` / `agy-cheaper`)
 
-All progressive disclosure and diagnostic utilities can be executed directly via the unified `agyc` (or `agy-cheaper`) umbrella command:
+Lazy-loaded umbrella CLI (~50 ms cold start) designed not to shadow Google's official `agy` CLI:
 
 ```bash
-# Auto-configure FastMCP symbol server across detected MCP hosts
-agyc setup
+agyc setup --mode auto --dry-run                              # Auto-register MCP server
+agyc server --test                                            # Verify all 4 MCP tools + protocol
+agyc map --root . --budget 1200                               # PageRank symbol map (.gitignore-aware)
+agyc skeleton --source src/antigravity_cheaper/agy_repomap.py # AST skeleton (Py/JS/TS/Go/Rust)
+agyc pack --source failure.log --contains "AssertionError"    # Bounded log slice with SHA-256
+agyc sanitize --cmd "uv run pytest tests/"                    # Preview PreToolUse hook decision
+agyc lock build --root . --out .prefix_lock.json              # Seal Merkle prefix lock
+agyc lock verify --manifest .prefix_lock.json                 # Verify byte-identical cache prefix
+agyc cache --root .                                           # Check Gemini context cache eligibility
+agyc stats                                                    # Workspace, SQLite memory & ledger card
+agyc memory stats                                             # Persistent SQLite+FTS5 memory stats
+agyc ledger summary --ledger benchmarks/data/v1_1_efficiency_ledger.jsonl
+```
 
-# Verify Gemini 90% context caching eligibility and token volume
-agyc cache --root .
+---
 
-# Display unified workspace, memory, and telemetry dashboard
-agyc stats
+## Empirical Benchmark: Baseline vs. Antigravity-Cheaper `v1.1.0`
 
-# Generate a PageRank symbol map fitted to 1,000 tokens (respects .gitignore)
-agyc map --root . --budget 1000
+<p align="center">
+  <img src="assets/benchmark_comparison.png" alt="Baseline vs Antigravity-Cheaper v1.1.0 Benchmark" width="100%">
+</p>
 
-# Extract AST skeleton of a specific file (signatures preserved, bodies elided)
-agyc skeleton --source src/antigravity_cheaper/agy_repomap.py
+All numbers below are **100% reproducible in one command** via [`benchmarks/run_efficiency_benchmark.py`](benchmarks/run_efficiency_benchmark.py) (raw data persisted in [`benchmarks/data/v1_1_benchmark_results.json`](benchmarks/data/v1_1_benchmark_results.json)). Every comparison explicitly charges Antigravity-Cheaper its full **MCP Tool Schema Tax (`+573 tokens/turn`)**.
 
-# Intercept and pack noisy logs to extract exact failure frames with SHA-256
-agyc pack --file failure.log --contains "AssertionError" --context 5
+### Direct Payload Measurements (Raw Characters & Raw Tokens)
 
-# Sanitize test runner command lines to enforce bounded execution
-agyc sanitize --cmd "pytest tests/"
+| Workload | Baseline (Raw Tokens) | Antigravity-Cheaper (Raw Tokens) | Delta | Integrity / Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| **W1 — Polyglot Codebase Explore**<br>48 modules (`Python`, `TS`, `Go`, `Rust`) | `11,269` | `3,444` *(incl. +573 schema tax)* | **-69.4%** | `get_repo_map` + `subgraph` + 4 skeletons + 2 slices |
+| **W2 — Polyglot AST Interfaces**<br>4 modules (TS/Go multiline + Rust lifetimes) | `2,705` | `1,009` | **-62.7%** | **0 body leaks** across all 4 languages |
+| **W3 — 15,000-Line ANSI CI Failure Log**<br>vs. full raw log (`1.38 MB`) | `382,318` | `1,372` | **-99.6%** | `strip_ansi` + `agy_pack` + SHA-256 `expand` |
+| **W3b — 15,000-Line CI Log**<br>vs. realistically capped `2,500`-line tail | `63,852` | `1,372` | **-97.9%** | Isolates root `AssertionError` frame + context |
+| **W4 — Production Package Self-Audit**<br>`src/antigravity_cheaper/` (`16` Python files) | `60,378` | `8,284` *(incl. +573 schema tax)* | **-86.3%** | Map + 4 core AST skeletons + targeted slice |
 
-# Lock and verify Merkle prefix invariants for Gemini prompt caching (>85% hit rate)
-agyc lock --root . --verify
+### 20-Turn Cumulative Session & Cost Comparison (Raw Tokens + Caching + USD)
 
-# Query persistent memory repository statistics
-agyc memory stats
+Modeled deterministically from the measured W1–W4 payloads across a 20-turn explore -> debug -> test -> fix -> verify session, charging **11,460 total MCP schema tax tokens** (`573 × 20`) to Antigravity-Cheaper:
 
-# Run FastMCP server self-test
-agyc server --test
+| Metric (20-Turn Session) | Baseline (`0%` Cache) | Baseline (`70%` Implicit Cache) | Antigravity-Cheaper `v1.1.0` | Delta vs. `70%`-Cached Baseline |
+| :--- | ---: | ---: | ---: | ---: |
+| **Total Raw Input Tokens** | `3,423,848` | `3,423,848` | **`129,320`** | **-96.2%** |
+| **Output + Reasoning Tokens** | `13,000` | `13,000` | **`10,400`** | **-20.0%** |
+| **Total Tokens (Input + Output)** | `3,436,848` | `3,436,848` | **`139,720`** | **-95.9%** |
+| **Effective Cache Hit Rate** | `0.0%` | `64.9%` | **`78.5%`** | **+13.6 pp** |
+| **Gemini Flash Cost** (`$0.15 / $0.015 / $0.60` per 1M) | `$0.5214` | `$0.2212` | **`$0.0119`** | **-94.6%** (`-97.7%` vs. uncached) |
+| **Gemini Pro Cost** (`$1.25 / $0.125 / $5.00` per 1M) | `$4.3448` | `$1.8431` | **`$0.0995`** | **-94.6%** (`-97.7%` vs. uncached) |
 
-# Query the telemetry ledger summary
-agyc ledger summary --ledger benchmarks/data/benchmark_usage.jsonl
+### Local Runtime Latency (`v1.1.0`)
+
+- **CLI cold start (`agyc --version`)**: `51.2 ms` (down from `136.9 ms` via lazy command imports)
+- **MCP `get_repo_map` (48 polyglot files)**: `77.2 ms` cold -> **`6.5 ms` warm** (`11.9x` speedup via mtime + file-size graph cache)
+- **4-language AST skeletonization**: `4.0 ms` total
+- **15,000-line ANSI log sanitize + pack + SHA-256 expand**: `141.3 ms`
+
+<details>
+<summary>Historical Live-Agent Benchmark Ledgers (<code>benchmarks/data/</code>)</summary>
+
+| Workload | Baseline Input+Cache | Guarded Input+Cache | Reasoning Delta | Raw Ledger |
+| :--- | ---: | ---: | ---: | :--- |
+| **AresDB Storage Engine** (MVCC + ARIES Recovery) | `315,005` | `99,722` (**-68.3%**) | **-14.2%** | `benchmark_ares_ledger.jsonl` |
+| **Split-Brain 2PC & Raft** (35k-line trace log) | `745,549` | `247,482` (**-66.8%**) | **-65.5%** | `benchmark_extreme_ledger.jsonl` |
+| **Hextech Oracle App** (SQLite WAL + Tkinter) | `930,745` | `628,593` (**-32.5%**) | **-36.7%** | `benchmark_usage.jsonl` |
+| **Operation Blackbox R1** (2,500 LOC, 8 bugs, 20 tests) | `2,563,821` | `2,335,371` (**-8.9%**) | **-11.5%** | `benchmark_usage.jsonl` |
+| **Greenfield HNSW Engine** (vector graph + persistence) | `191,085` | `185,725` (**-2.8%**, 85% cached) | **-0.4%** | `benchmark_hnsw_ledger.jsonl` |
+| **Systems Triathlon** (SQLite B-Tree + Raft + BitTorrent) | `1,039,731` | `1,233,667` (`+18.7%`) | **-30.3%** | `benchmark_usage.jsonl` |
+
+</details>
+
+To reproduce the `v1.1.0` benchmark locally:
+
+```bash
+uv run python benchmarks/run_efficiency_benchmark.py
 ```
 
 ---
@@ -123,62 +256,41 @@ agyc ledger summary --ledger benchmarks/data/benchmark_usage.jsonl
 ## Repository Layout
 
 ```text
-├── src/antigravity_cheaper/      # Canonical package implementation & unified agy CLI
-│   ├── agy_setup.py              # 1-click MCP auto-configuration wizard
-│   ├── agy_cache_advisor.py      # Gemini 90% context caching eligibility calculator
-│   ├── agy_stats.py              # Real-time workspace health & telemetry dashboard
-│   ├── agy_ast.py                # Multi-language AST skeletonizer (Python, JS, TS, Go, Rust)
-│   ├── noise_sanitizer.py        # PreToolUse command sanitizer & Never-Worse filter
-│   ├── agy_repomap.py            # Personalized PageRank symbol dependency graph
-│   ├── agy_mcp_server.py         # FastMCP stdio server (JSON-RPC 2.0)
-│   ├── agy_prefix_lock.py        # Merkle tree prefix lock (>85% cache hit rate)
-│   ├── agy_pack.py               # Bounded error slicer & log noise suppressor
-│   ├── agy_handoff.py            # Local threshold router & circuit breaker
-│   ├── agy_ledger.py             # Telemetry recording & cost accountant
-│   ├── agy_memory.py             # SQLite + FTS5 persistent memory
-│   └── cli.py                    # Unified 'agy' umbrella CLI
-├── .agents/                      # Agent configurations & backward-compatible shims
-├── benchmarks/                   # Real-world telemetry benchmarks (Blackbox, Triathlon)
-└── tests/                        # 69 unit tests passing across Python 3.10-3.14
+├── src/antigravity_cheaper/      # Zero-dependency Python package & lazy `agyc` CLI
+│   ├── agy_mcp_server.py         # Stdio JSON-RPC 2.0 MCP server with mtime graph cache
+│   ├── agy_repomap.py            # Personalized PageRank symbol graph & causal pathfinder
+│   ├── agy_ast.py                # Polyglot AST skeletonizer (Python, JS/TS, Go, Rust)
+│   ├── agy_pack.py               # Bounded error slicer & SHA-256 verified expander
+│   ├── agy_handoff.py            # Local threshold router (<=24KB full) & circuit breaker
+│   ├── agy_prefix_lock.py        # Canonicalized Merkle prefix lock
+│   ├── agy_cache_advisor.py      # Gemini context caching eligibility profiler
+│   ├── agy_setup.py              # MCP auto-setup wizard (--mode uv | tool | python | auto)
+│   ├── agy_stats.py              # Workspace, SQLite memory & telemetry dashboard
+│   ├── agy_memory.py             # SQLite + FTS5 persistent project memory
+│   ├── agy_ledger.py             # Prompt-free JSONL token & cost accountant
+│   ├── agy_capsule.py            # Cryptographic file/tree dependency capsules
+│   ├── agy_pipeline.py           # 3-stage Architect -> Implementer -> Critic pipeline
+│   ├── noise_sanitizer.py        # Antigravity 2.0 PreToolUse hook & ANSI sanitizer
+│   └── cli.py                    # Lazy-loaded `agyc` / `agy-cheaper` CLI
+├── .agents/                      # Antigravity rules, hook, MCP config & token-guard skill
+├── assets/                       # Dark-mode diagrams & cross-platform asset renderer
+├── benchmarks/                   # Reproducible v1.1.0 stress benchmark & historical ledgers
+├── docs/ARCHITECTURE.md          # Detailed technical architecture
+└── tests/                        # 81 unit & regression tests (Python 3.10–3.14)
 ```
 
 ---
 
-## Empirical Benchmarks
-
-Evaluated head-to-head on identical tasks using **Gemini 3.8 Flash (High Reasoning Effort)**. All runs were tracked in the telemetry ledger with 100% test pass verification:
-
-| Task / Workload | Baseline Tokens | Cheaper Tokens | Token Delta | Baseline Thinking | Cheaper Thinking | Thinking Delta | Baseline Cost | Cheaper Cost | Cost Delta |
-|---|---|---|---|---|---|---|---|---|---|
-| **Operation Blackbox**<br>(2,500 LOC engine, 8 bugs, 20 tests) | 2,376,969 | 2,315,265 | **-2.6%** | 8,300 | 6,871 | **-17.2%** | $0.3626 | $0.3523 | **-2.9%** |
-| **Systems Engineering Triathlon**<br>(SQLite B-Tree + Raft 2PC + BitTorrent) | 155,960 | 185,050 | +18.6% | 9,179 | 6,402 | **-30.3%** | $0.0943 | $0.0384 | **-59.3%** |
-| **Hextech Oracle App**<br>(LoL companion, SQLite WAL, Tkinter) | 930,745 | 628,593 | **-32.5%** | 8,097 | 5,125 | **-36.7%** | $0.0775 | $0.0576 | **-25.7%** |
-
-### Macro Portfolio Summary (10 Evaluated Tasks)
-
-Aggregated from [benchmarks/data/benchmark_usage.jsonl](benchmarks/data/benchmark_usage.jsonl):
-
-- **Gemini Context Cache Hit Rate**: **85.0%** (vs 83.4% baseline).
-- **Reasoning Tokens**: **-17% to -36%** reduction in internal thinking tokens due to clean attention window.
-- **Cost per Accepted Task**: **$0.0508** (token_guard) vs **$0.0825** (baseline) — **38.4% net cost reduction** across diverse domains.
-
-To reproduce the benchmark evaluations locally:
+## Testing & Development
 
 ```bash
-# Run Operation Blackbox evaluation
-python benchmarks/blackbox_benchmark/test_runners/test_blackbox.py
+# Run full suite via uv (81 tests across Python 3.10–3.14)
+uv run --group dev pytest -v
 
-# Run Systems Triathlon evaluation
-python benchmarks/triathlon_benchmark/run_triathlon_evaluator.py
-```
+# Lint with ruff
+uv run --group dev ruff check src tests
 
----
-
-## Running Unit Tests
-
-Run the complete test suite (69 passing tests):
-
-```bash
+# Zero-dependency stdlib unittest runner
 python tests/test_suite.py
 ```
 
@@ -186,4 +298,4 @@ python tests/test_suite.py
 
 ## License
 
-MIT License. See [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](LICENSE).

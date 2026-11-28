@@ -77,7 +77,7 @@
           "failures": 0,
           "errors": 0,
           "elapsed_seconds": 1.28,
-          "output": "C:\\\\ANTIGRAVITY WORKS\\\\Astra-Cheaper\\\\benchmarks\\\\triathlon_benchmark\\\\fixtures\\\\sample_database.db'>\n  result = method()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\n.....\n----------------------------------------------------------------------\nRan 7 tests in 0.007s\n\nOK\n"
+          "output": "benchmarks/triathlon_benchmark/fixtures/sample_database.db'>\n  result = method()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\n.....\n----------------------------------------------------------------------\nRan 7 tests in 0.007s\n\nOK\n"
         },
         {
           "stage": "Stage 2 (Consensus)",
