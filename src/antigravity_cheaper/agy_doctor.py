@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -119,7 +120,7 @@ def _find_mcp_server_entry(root_dir: Path) -> tuple[Path | None, dict[str, Any] 
         if not cfg.is_file():
             continue
         try:
-            data = json.loads(cfg.read_text(encoding="utf-8"))
+            data = json.loads(cfg.read_text(encoding="utf-8-sig"))
         except Exception:
             continue
         servers = data.get("mcpServers", {})
@@ -207,49 +208,57 @@ def _check_mcp_live_subprocess(root_dir: Path, entry: dict[str, Any] | None) -> 
     else:
         cmd_list = [sys.executable, "-m", "antigravity_cheaper.agy_mcp_server"]
 
-    requests = [
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {"extensions": {"io.modelcontextprotocol/ui": {}}},
-                "clientInfo": {"name": "agyc-doctor", "version": __version__},
-            },
-        },
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {"jsonrpc": "2.0", "id": 3, "method": "resources/list"},
-        {
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {"name": "get_repo_map", "arguments": {"root_dir": str(root_dir), "budget_tokens": 600}},
-        },
-    ]
-    payload = "\n".join(json.dumps(r) for r in requests) + "\n"
-
-    try:
-        proc = subprocess.run(
-            cmd_list,
-            input=payload,
-            capture_output=True,
-            text=True,
+    # Use an isolated 1-file probe workspace for the live get_repo_map handshake check so
+    # running `agyc install` or `agyc doctor` from $HOME / %TEMP% never times out scanning
+    # millions of unrelated user files.
+    with tempfile.TemporaryDirectory(prefix="agyc_doctor_probe_") as probe_dir:
+        (Path(probe_dir) / "probe_module.py").write_text(
+            "def health_check(x: int) -> int:\n    return x + 1\n",
             encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            env=env,
         )
-    except Exception as exc:
-        return CheckResult(
-            name="Live MCP Stdio Handshake",
-            status="FAIL",
-            summary=f"Failed to spawn MCP server: {exc}",
-            detail=f"Command: {' '.join(cmd_list)}",
-            fix_hint="Verify installation with `agyc server --test`.",
-            latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-        )
+        requests = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {"extensions": {"io.modelcontextprotocol/ui": {}}},
+                    "clientInfo": {"name": "agyc-doctor", "version": __version__},
+                },
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "get_repo_map", "arguments": {"root_dir": probe_dir, "budget_tokens": 600}},
+            },
+        ]
+        payload = "\n".join(json.dumps(r) for r in requests) + "\n"
+
+        try:
+            proc = subprocess.run(
+                cmd_list,
+                input=payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                env=env,
+            )
+        except Exception as exc:
+            return CheckResult(
+                name="Live MCP Stdio Handshake",
+                status="FAIL",
+                summary=f"Failed to spawn MCP server: {exc}",
+                detail=f"Command: {' '.join(cmd_list)}",
+                fix_hint="Verify installation with `agyc server --test`.",
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            )
 
     elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
     if proc.returncode != 0:
@@ -430,11 +439,13 @@ def _check_rules_and_skills(root_dir: Path) -> CheckResult:
     rule_candidates = [
         root_dir / ".agents" / "rules" / "token_discipline.md",
         root_dir / "plugins" / "antigravity-cheaper" / "rules" / "AGENTS.md",
+        home / ".gemini" / "config" / "plugins" / "antigravity-cheaper" / "rules" / "AGENTS.md",
         home / ".gemini" / "config" / "rules" / "token_discipline.md",
     ]
     skill_candidates = [
         root_dir / ".agents" / "skills" / "token-guard" / "SKILL.md",
         root_dir / "plugins" / "antigravity-cheaper" / "skills" / "token-guard" / "SKILL.md",
+        home / ".gemini" / "config" / "plugins" / "antigravity-cheaper" / "skills" / "token-guard" / "SKILL.md",
         home / ".gemini" / "config" / "skills" / "token-guard" / "SKILL.md",
     ]
 

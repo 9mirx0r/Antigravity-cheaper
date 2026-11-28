@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "agy-symbol-server": {
+      "command": "agy-mcp-server",
+      "env": {
+        "PYTHONUNBUFFERED": "1",
+        "AGY_CHEAPER_DATA_DIR": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

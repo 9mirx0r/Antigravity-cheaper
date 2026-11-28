@@ -52,88 +52,57 @@ In multi-turn coding and debugging sessions, agent context windows degrade fast:
 
 ---
 
-## Quickstart
+## Quickstart (2 Lines, Zero `git clone`)
 
-### 1. Install (with `uv` or `pip`)
-
-#### Option A — Global CLI Tools via `uv tool` (Recommended)
-
-Installs `agyc`, `agy-mcp-server`, `agy-repomap`, `agy-ast`, `agy-sanitize`, and all sub-commands directly onto your `PATH` with **zero third-party runtime dependencies**:
+Install globally with [`uv`](https://docs.astral.sh/uv/) and run the one-command autopilot installer:
 
 ```bash
-# Directly from GitHub (0 runtime dependencies)
-uv tool install git+https://github.com/9mirx0r/Antigravity-cheaper.git
+# 1. Install Antigravity-Cheaper (+ optional Textual TUI Pro)
+uv tool install "antigravity-cheaper[tui] @ git+https://github.com/9mirx0r/Antigravity-cheaper.git"
 
-# With TUI Pro (`agyc ui` powered by Textual)
-uv tool install "git+https://github.com/9mirx0r/Antigravity-cheaper.git[tui]"
-
-# Or from a local clone
-git clone https://github.com/9mirx0r/Antigravity-cheaper.git
-cd Antigravity-cheaper
-uv tool install ".[tui]"   # or `uv tool install .` for 0-dependency core
-
-# Backward-compatible syntax (`mcp` is a zero-dependency extra):
-uv tool install ".[mcp]"
+# 2. Autopilot: installs the native Antigravity plugin, resolves binary paths & verifies 6/6 Doctor checks
+agyc install
 ```
 
-#### Option B — Project / Virtualenv via `uv`
+> **Want pure 0-dependency stdlib only (no Textual)?** Run `uv tool install git+https://github.com/9mirx0r/Antigravity-cheaper.git && agyc install` (still includes the interactive `agyc ui` stdlib fallback).
 
+**That's it.** `agyc install` automatically installs the bundled native plugin into `~/.gemini/config/plugins/antigravity-cheaper/` (MCP Symbol Server + `open_token_dashboard` MCP App + `PreToolUse` Hook + `<24 KB` Rule + `token-guard` Skill as a single toggleable unit), resolves exact binary paths so it works immediately without restarting Antigravity, safely deduplicates any legacy standalone entries, and runs live **`agyc doctor`** verification.
+
+- Launch the interactive terminal dashboard anytime: `agyc ui`
+- Open the embedded live dashboard inside Antigravity: ask **"open token dashboard"** (or open **Token Dashboard** in the side pane)
+- Remove cleanly anytime: `agyc uninstall`
+
+<details>
+<summary>Alternative install &amp; configuration modes (workspace-only <code>.agents/</code>, <code>git clone</code>, <code>pip</code>, or <code>agy plugin install</code>)</summary>
+
+**Workspace-only install (`.agents/` inside a single repo):**
 ```bash
-git clone https://github.com/9mirx0r/Antigravity-cheaper.git
-cd Antigravity-cheaper
-
-# Sync with dev dependencies (pytest, ruff, build, twine)
-uv sync --group dev
-
-# Or editable install into an existing virtualenv
-uv pip install -e .
+agyc install --workspace --root .
 ```
 
-#### Option C — Standard `pip`
-
+**Local clone &amp; contributor dev setup (`uv` or `pip`):**
 ```bash
 git clone https://github.com/9mirx0r/Antigravity-cheaper.git
 cd Antigravity-cheaper
-pip install -e ".[dev]"
+uv sync --group dev          # or: pip install -e ".[dev]"
+uv tool install ".[tui]"     # or: uv tool install . (0 runtime deps)
 ```
 
----
-
-### 2. Configure Antigravity (TUI Pro, Native Plugin, or CLI)
-
-#### Option 1 — Interactive TUI Pro (`agyc ui`)
-
-Launch the 4-tab terminal dashboard to configure scope/components with checkboxes, run live Doctor verification, inspect real MCP savings, or test AST/Hooks interactively:
-
-```bash
-agyc ui
-```
-
-#### Option 2 — Official Native Antigravity Plugin (All-in-One Bundle)
-
-Install MCP Server + MCP App (`open_token_dashboard`) + `PreToolUse` Hook + Rule + Skill as one native plugin toggleable in Antigravity's **Customizations** panel:
-
+**Install or validate the plugin directly with the `agy` CLI:**
 ```bash
 agy plugin validate ./plugins/antigravity-cheaper --strict
 agy plugin install ./plugins/antigravity-cheaper
-# Or via the built-in installer:
-agyc setup --install-plugin
 ```
 
-#### Option 3 — CLI Auto-Setup Wizard + End-to-End Verification
-
+**Fine-grained CLI setup flags (`agyc setup`):**
 ```bash
-# Configure MCP + PreToolUse Hook + Rule + Skill in one shot
 agyc setup --all --mode auto --scope workspace --dry-run
 agyc setup --all --mode auto --scope workspace
-
-# Or register MCP server only (global `agy-mcp-server`, `uv run`, or Python)
-agyc setup --tool
 agyc setup --uv --project-dir /path/to/Antigravity-cheaper
-
-# Verify 100% live readiness inside Antigravity (spawns real MCP stdio + Hook + Plugin check)
 agyc doctor
 ```
+
+</details>
 
 <details>
 <summary>Manual JSON configuration snippets (<code>~/.gemini/config/mcp_config.json</code> or <code>.agents/mcp_config.json</code>)</summary>

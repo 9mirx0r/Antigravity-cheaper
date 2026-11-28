@@ -43,12 +43,14 @@ Usage:
   (or agy-cheaper <command>)
 
 Commands:
-  Interactive & Verification:
+  Quickstart & Interactive:
+    install    One-command autopilot install (Native Plugin + resolved paths + live Doctor)
+    uninstall  Remove the installed Antigravity-Cheaper plugin/config cleanly
     ui         Launch TUI Pro dashboard, Setup Wizard & Live Lab (Textual / stdlib fallback)
     doctor     Run end-to-end Antigravity readiness checks (MCP stdio, Hook, Rules, Plugin)
 
   QOL & Diagnostics:
-    setup      Auto-configure MCP server, Hook, Rule, Skill, or Native Plugin (--all / --install-plugin)
+    setup      Fine-grained configurator for MCP server, Hook, Rule, Skill, or Native Plugin
     cache      Check Gemini context caching eligibility & prefix volume
     stats      Show workspace health, live MCP savings, memory, and telemetry
 
@@ -116,6 +118,12 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = sys.argv[1].lower()
     rest = sys.argv[2:]
+
+    if cmd in ("install", "init"):
+        return _load("agy_setup").install_main(rest)
+
+    if cmd == "uninstall":
+        return _load("agy_setup").install_main(["--remove"] + rest)
 
     if cmd in ("ui", "tui", "wizard"):
         return _load("agy_tui").main(rest)

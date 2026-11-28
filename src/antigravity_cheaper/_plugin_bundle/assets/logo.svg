@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <!-- 10% safe padding around rounded emblem for Light and Dark themes -->
+  <rect x="24" y="24" width="208" height="208" rx="44" fill="url(#bg)" stroke="url(#accent)" stroke-width="8"/>
+  <!-- Shield / Code Layers Icon -->
+  <path d="M128 56 L186 78 V126 C186 164 160 192 128 204 C96 192 70 164 70 126 V78 Z" fill="none" stroke="url(#accent)" stroke-width="10" stroke-linejoin="round"/>
+  <!-- Precision Code Brackets + Spark -->
+  <path d="M106 106 L88 126 L106 146" fill="none" stroke="#38bdf8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M150 106 L168 126 L150 146" fill="none" stroke="#34d399" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M134 98 L120 128 H134 L122 156" fill="none" stroke="#f8fafc" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
