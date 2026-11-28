@@ -53,13 +53,14 @@ def canonicalize_text(text: str) -> str:
 
 
 def compute_file_sha256(file_path: Path) -> str:
-    """Compute deterministic SHA-256 for a file."""
+    """Compute deterministic SHA-256 for a file (CRLF-normalized for text, raw bytes for binary)."""
     h = hashlib.sha256()
     try:
         content = file_path.read_bytes()
-        # Normalize line endings before hashing
-        normalized = content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-        h.update(normalized)
+        # Only normalize line endings for non-binary files (avoid mutating SQLite/binary payloads)
+        if b"\x00" not in content[:8192] and file_path.suffix.lower() not in (".db", ".sqlite", ".sqlite3", ".bin"):
+            content = content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        h.update(content)
     except Exception:
         h.update(b"")
     return h.hexdigest()
@@ -139,7 +140,7 @@ class PrefixLockBuilder:
                 if current_tokens >= self.target_tokens:
                     break
                 full_path = self.root_dir / rel_path
-                if full_path.suffix.lower() in (".py", ".js", ".ts"):
+                if full_path.suffix.lower() in (".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs"):
                     try:
                         skel = generate_skeleton(str(full_path), style="ellipsis")
                         block = f"<interface file=\"{rel_path}\">\n{skel}\n</interface>"

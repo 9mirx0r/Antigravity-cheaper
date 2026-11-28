@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Token-Efficient FastMCP Symbol Server for Antigravity (agy_mcp_server.py).
+"""Token-Efficient Zero-Dependency MCP Symbol Server for Antigravity (agy_mcp_server.py).
 
-Implements the Model Context Protocol (MCP) JSON-RPC 2.0 stdio transport.
+Implements the Model Context Protocol (MCP) JSON-RPC 2.0 stdio transport using Python stdlib only.
+Maintains an mtime-validated in-memory RepoMapGraph cache so repeated queries avoid re-parsing unchanged files.
+
 Exposes surgical AST and symbol navigation tools with minimal schema tax:
   - get_repo_map: Budget-fitted Personalized PageRank symbol tree.
   - get_symbol_subgraph: Definition locations and referencing callers for a symbol.
@@ -13,38 +15,119 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
-
-# Enforce UTF-8 stdio encoding to prevent Windows cp1252 corruption
-if hasattr(sys.stdin, "reconfigure"):
-    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
-elif hasattr(sys.stdin, "buffer"):
-    sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
-
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-elif hasattr(sys.stdout, "buffer"):
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 # Support both package-relative and standalone imports
 try:
+    from . import __version__ as SERVER_VERSION
     from .agy_ast import generate_skeleton
     from .agy_pack import pack_file
-    from .agy_repomap import RepoMapGraph
+    from .agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph
 except (ImportError, ValueError):
     if str(SCRIPT_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPT_DIR))
+    SERVER_VERSION = "1.1.0"
     from agy_ast import generate_skeleton  # type: ignore
     from agy_pack import pack_file  # type: ignore
-    from agy_repomap import RepoMapGraph  # type: ignore
+    from agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph  # type: ignore
 
-PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_PROTOCOL_VERSIONS = (
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+)
+DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+PROTOCOL_VERSION = DEFAULT_PROTOCOL_VERSION
 SERVER_NAME = "agy-symbol-server"
-SERVER_VERSION = "1.0.0"
+
+# In-memory mtime-validated graph cache keyed by resolved root_dir
+_GRAPH_CACHE: dict[str, tuple[tuple[tuple[str, int, int], ...], RepoMapGraph]] = {}
+
+
+def _configure_utf8_stdio() -> None:
+    """Configure UTF-8 stdio encoding to prevent Windows cp1252 corruption."""
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    elif hasattr(sys.stdin, "buffer"):
+        sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    elif hasattr(sys.stdout, "buffer"):
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+
+
+def _snapshot_workspace(root_path: Path) -> tuple[tuple[str, int, int], ...]:
+    """Compute a fast deterministic (rel_path, mtime_ns, size) snapshot of code files + .gitignore."""
+    entries: list[tuple[str, int, int]] = []
+    root_str = str(root_path)
+    gitignore = GitIgnoreMatcher(root_path)
+
+    gi_path = root_path / ".gitignore"
+    if gi_path.is_file():
+        try:
+            st = gi_path.stat()
+            entries.append((".gitignore", st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass
+
+    for dirpath, dirs, files in os.walk(root_str):
+        rel_dir = "" if dirpath == root_str else os.path.relpath(dirpath, root_str).replace("\\", "/")
+        kept_dirs: list[str] = []
+        for d in dirs:
+            if d in DEFAULT_IGNORES or d.startswith("."):
+                continue
+            d_rel = f"{rel_dir}/{d}" if rel_dir else d
+            if not gitignore.is_ignored_rel(d_rel, is_dir=True):
+                kept_dirs.append(d)
+        kept_dirs.sort()
+        dirs[:] = kept_dirs
+
+        for fname in sorted(files):
+            _, ext = os.path.splitext(fname)
+            if ext.lower() not in CODE_EXTENSIONS:
+                continue
+            f_rel = f"{rel_dir}/{fname}" if rel_dir else fname
+            if gitignore.is_ignored_rel(f_rel, is_dir=False):
+                continue
+            try:
+                st = os.stat(os.path.join(dirpath, fname))
+                entries.append((f_rel, st.st_mtime_ns, st.st_size))
+            except OSError:
+                continue
+
+    return tuple(entries)
+
+
+def _get_cached_graph(root: str | Path) -> RepoMapGraph:
+    """Return a cached RepoMapGraph if workspace mtimes/sizes are unchanged, else rescan."""
+    root_path = Path(root).resolve()
+    key = str(root_path)
+    snapshot = _snapshot_workspace(root_path)
+
+    cached = _GRAPH_CACHE.get(key)
+    if cached is not None and cached[0] == snapshot:
+        return cached[1]
+
+    graph = RepoMapGraph(root_path)
+    graph.scan()
+    # Keep cache bounded to avoid unbounded memory growth across workspaces
+    if len(_GRAPH_CACHE) >= 8 and key not in _GRAPH_CACHE:
+        _GRAPH_CACHE.pop(next(iter(_GRAPH_CACHE)))
+    _GRAPH_CACHE[key] = (snapshot, graph)
+    return graph
+
+
+def clear_graph_cache() -> None:
+    """Clear the in-memory RepoMapGraph cache."""
+    _GRAPH_CACHE.clear()
+
 
 # Strict Token Efficiency Contract: 1-2 sentence docstrings, flat parameters
 TOOLS_SCHEMA = [
@@ -143,25 +226,31 @@ TOOLS_SCHEMA = [
 ]
 
 
+def _clamp_int(value: Any, default: int, minimum: int, maximum: int) -> int:
+    try:
+        ival = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, ival))
+
+
 def execute_tool(name: str, arguments: dict[str, Any]) -> str:
     """Execute tool and return clean text result."""
     if name == "get_repo_map":
         root = arguments.get("root_dir", ".")
-        budget = arguments.get("budget_tokens", 1200)
+        budget = _clamp_int(arguments.get("budget_tokens", 1200), default=1200, minimum=100, maximum=32000)
         focus = [arguments["focus_file"]] if arguments.get("focus_file") else None
-        graph = RepoMapGraph(root)
-        graph.scan()
+        graph = _get_cached_graph(root)
         return graph.render_map(focus_files=focus, budget_tokens=budget)
 
-    elif name == "get_symbol_subgraph":
+    if name == "get_symbol_subgraph":
         root = arguments.get("root_dir", ".")
         sym = arguments["symbol_name"]
-        graph = RepoMapGraph(root)
-        graph.scan()
+        graph = _get_cached_graph(root)
         res = graph.get_symbol_subgraph(sym)
         return json.dumps(res, indent=2)
 
-    elif name == "get_file_skeleton":
+    if name == "get_file_skeleton":
         file_path_raw = arguments["file_path"]
         root_raw = arguments.get("root_dir")
         if root_raw:
@@ -180,12 +269,12 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> str:
             return f"Error: File '{file_path}' does not exist."
         return generate_skeleton(str(file_path), style=style)
 
-    elif name == "get_bounded_slice":
+    if name == "get_bounded_slice":
         root = arguments.get("root_dir", ".")
         file_path = arguments["file_path"]
         contains = arguments["contains"]
-        context = arguments.get("context", 2)
-        max_chars = arguments.get("max_chars", 2000)
+        context = _clamp_int(arguments.get("context", 2), default=2, minimum=0, maximum=50)
+        max_chars = _clamp_int(arguments.get("max_chars", 2000), default=2000, minimum=200, maximum=50000)
         try:
             packed = pack_file(
                 file_path,
@@ -210,14 +299,20 @@ class MCPServer:
     def handle_request(self, request: dict[str, Any]) -> dict[str, Any] | None:
         req_id = request.get("id")
         method = request.get("method")
-        params = request.get("params", {})
+        params = request.get("params") or {}
 
         if method == "initialize":
+            client_version = params.get("protocolVersion") if isinstance(params, dict) else None
+            negotiated = (
+                client_version
+                if isinstance(client_version, str) and client_version in SUPPORTED_PROTOCOL_VERSIONS
+                else DEFAULT_PROTOCOL_VERSION
+            )
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "protocolVersion": PROTOCOL_VERSION,
+                    "protocolVersion": negotiated,
                     "capabilities": {"tools": {}},
                     "serverInfo": {
                         "name": SERVER_NAME,
@@ -226,23 +321,23 @@ class MCPServer:
                 },
             }
 
-        elif method == "notifications/initialized":
+        if method == "notifications/initialized":
             return None
 
-        # Ignore unhandled notifications (JSON-RPC 2.0: notifications must not receive a response)
+        # JSON-RPC 2.0: notifications (no id) must not receive a response
         if req_id is None:
             return None
 
-        elif method == "tools/list":
+        if method == "tools/list":
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {"tools": TOOLS_SCHEMA},
             }
 
-        elif method == "tools/call":
+        if method == "tools/call":
             tool_name = params.get("name")
-            arguments = params.get("arguments", {})
+            arguments = params.get("arguments") or {}
             try:
                 text_out = execute_tool(tool_name, arguments)
                 return {
@@ -263,18 +358,18 @@ class MCPServer:
                     },
                 }
 
-        elif method == "ping":
+        if method == "ping":
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
-        # Method not found
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         }
 
-    def run_stdio(self):
+    def run_stdio(self) -> None:
         """Main stdio JSON-RPC loop."""
+        _configure_utf8_stdio()
         for line in sys.stdin:
             line = line.strip()
             if not line:
@@ -295,16 +390,21 @@ class MCPServer:
                 sys.stdout.flush()
 
 
-def run_self_test():
+def run_self_test() -> None:
     """Run internal sanity verification on all tools."""
     server = MCPServer()
 
-    # 1. Test initialize
-    init_res = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    # 1. Test initialize & protocol negotiation
+    init_res = server.handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}
+    )
+    assert init_res is not None
     assert init_res["result"]["serverInfo"]["name"] == SERVER_NAME
+    assert init_res["result"]["protocolVersion"] == "2025-03-26"
 
     # 2. Test tools/list
     tools_res = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    assert tools_res is not None
     assert len(tools_res["result"]["tools"]) == 4
 
     # 3. Test tools/call: get_repo_map
@@ -316,6 +416,7 @@ def run_self_test():
             "params": {"name": "get_repo_map", "arguments": {"root_dir": str(SCRIPT_DIR)}},
         }
     )
+    assert map_res is not None
     assert not map_res["result"]["isError"]
     assert "Repository Map" in map_res["result"]["content"][0]["text"]
 
@@ -331,6 +432,7 @@ def run_self_test():
             },
         }
     )
+    assert sub_res is not None
     assert not sub_res["result"]["isError"]
     assert "execute_tool" in sub_res["result"]["content"][0]["text"]
 
@@ -346,10 +448,31 @@ def run_self_test():
             },
         }
     )
+    assert skel_res is not None
     assert not skel_res["result"]["isError"]
     assert "class MCPServer:" in skel_res["result"]["content"][0]["text"]
 
-    print("All FastMCP server tools verified successfully!")
+    # 6. Test tools/call: get_bounded_slice
+    slice_res = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "get_bounded_slice",
+                "arguments": {
+                    "file_path": str(Path(__file__).resolve()),
+                    "root_dir": str(SCRIPT_DIR),
+                    "contains": "class MCPServer",
+                },
+            },
+        }
+    )
+    assert slice_res is not None
+    assert not slice_res["result"]["isError"]
+    assert "class MCPServer" in slice_res["result"]["content"][0]["text"]
+
+    print("All MCP server tools verified successfully!")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -366,4 +489,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

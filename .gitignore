@@ -22,6 +22,9 @@ wheels/
 .coverage
 .coverage.*
 htmlcov/
+.pytest_cache/
+.ruff_cache/
+uv.lock
 
 # Virtual Environments
 venv/

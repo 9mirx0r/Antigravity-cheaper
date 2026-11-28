@@ -19,7 +19,8 @@ from typing import Any
 # Reference pricing per 1,000,000 tokens (USD)
 # (uncached_input, cached_input, output)
 MODEL_PRICING_PER_MILLION: dict[str, tuple[float, float, float]] = {
-    # Gemini Pro families (1.5, 2.0, 2.5, 3.x)
+    # Gemini Pro families (1.5, 2.0, 2.5, 3.x, 4.x)
+    "gemini-4-pro": (1.25, 0.125, 5.00),
     "gemini-3.8-pro": (1.25, 0.3125, 5.00),
     "gemini-3.0-pro": (1.25, 0.3125, 5.00),
     "gemini-3-pro": (1.25, 0.3125, 5.00),
@@ -27,7 +28,8 @@ MODEL_PRICING_PER_MILLION: dict[str, tuple[float, float, float]] = {
     "gemini-2.0-pro": (1.25, 0.3125, 5.00),
     "gemini-1.5-pro": (1.25, 0.3125, 5.00),
     "gemini-pro": (1.25, 0.3125, 5.00),
-    # Gemini Flash families (1.5, 2.0, 2.5, 3.x)
+    # Gemini Flash families (1.5, 2.0, 2.5, 3.x, 4.x)
+    "gemini-4-flash": (0.15, 0.015, 0.60),
     "gemini-3.8-flash": (0.075, 0.01875, 0.30),
     "gemini-3.0-flash": (0.075, 0.01875, 0.30),
     "gemini-3-flash": (0.075, 0.01875, 0.30),
@@ -37,12 +39,22 @@ MODEL_PRICING_PER_MILLION: dict[str, tuple[float, float, float]] = {
     "gemini-flash": (0.075, 0.01875, 0.30),
     "gemini-flash-thinking": (0.075, 0.01875, 0.30),
     # Gemini Flash-Lite families
-    "gemini-flash-lite": (0.0375, 0.009375, 0.15),
-    "gemini-2.0-flash-lite": (0.0375, 0.009375, 0.15),
+    "gemini-4-flash-lite": (0.05, 0.005, 0.20),
+    "gemini-3-flash-lite": (0.0375, 0.009375, 0.15),
     "gemini-2.5-flash-lite": (0.0375, 0.009375, 0.15),
+    "gemini-2.0-flash-lite": (0.0375, 0.009375, 0.15),
+    "gemini-flash-lite": (0.0375, 0.009375, 0.15),
     # Default baseline pricing fallback
     "default": (1.00, 0.25, 4.00),
 }
+
+# Match most-specific model identifiers first so e.g. 'gemini-2.5-flash-lite'
+# is never shadowed by 'gemini-2.5-flash'.
+_SORTED_PRICING_KEYS = sorted(
+    (k for k in MODEL_PRICING_PER_MILLION if k != "default"),
+    key=len,
+    reverse=True,
+)
 
 
 def parse_bool(val: Any) -> bool:
@@ -58,11 +70,13 @@ def parse_bool(val: Any) -> bool:
 
 
 def get_model_rates(model_name: str) -> tuple[float, float, float]:
-    """Retrieve pricing rates for a given model per 1M tokens."""
+    """Retrieve pricing rates for a given model per 1M tokens (most-specific match first)."""
     norm = model_name.strip().lower()
-    for key, rates in MODEL_PRICING_PER_MILLION.items():
+    if norm in MODEL_PRICING_PER_MILLION:
+        return MODEL_PRICING_PER_MILLION[norm]
+    for key in _SORTED_PRICING_KEYS:
         if key in norm:
-            return rates
+            return MODEL_PRICING_PER_MILLION[key]
     return MODEL_PRICING_PER_MILLION["default"]
 
 

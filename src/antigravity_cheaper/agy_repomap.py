@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Token Guard RepoMap Tool (agy_repomap.py).
 
-Generates a compact, global architectural repository map using Tree-sitter
-and AST symbol analysis combined with Personalized PageRank (PPR).
+Generates a compact, global architectural repository map using Python AST
+and multi-language symbol analysis combined with Personalized PageRank (PPR).
 Fits symbol hierarchies within a strict token budget (default 1,200 tokens)
 so agents have global workspace awareness on Turn 1 without reading full files.
 """
@@ -17,7 +17,8 @@ import math
 import os
 import re
 import sys
-from collections import defaultdict
+import warnings
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ DEFAULT_IGNORES = {
     "__pycache__",
     ".pytest_cache",
     ".mypy_cache",
+    ".ruff_cache",
     ".venv",
     "venv",
     "node_modules",
@@ -38,12 +40,27 @@ DEFAULT_IGNORES = {
     ".vscode",
 }
 
+# Precompiled regexes for non-Python symbol extraction
+_RE_CLASS = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z0-9_]+)")
+_RE_FUNC = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:\s*\*)?\s+([A-Za-z0-9_]+)\s*\((.*?)\)")
+_RE_ARROW = re.compile(
+    r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_]+)\s*=\s*(?:async\s*)?\([^)]*\)\s*(?::\s*[^=]+)?\s*=>"
+)
+_RE_TS_INTERFACE = re.compile(r"^\s*(?:export\s+)?interface\s+([A-Za-z0-9_]+)")
+_RE_TS_TYPE = re.compile(r"^\s*(?:export\s+)?type\s+([A-Za-z0-9_]+)\s*(?:<[^>]+>)?\s*=")
+_RE_RUST_FN = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+|async\s+|unsafe\s+)?fn\s+([A-Za-z0-9_]+)")
+_RE_RUST_STRUCT = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait)\s+([A-Za-z0-9_]+)")
+_RE_GO_FUNC = re.compile(r"^\s*func\s+(?:\([^)]+\)\s+)?([A-Za-z0-9_]+)")
+_RE_GO_TYPE = re.compile(r"^\s*type\s+([A-Za-z0-9_]+)\s+(?:struct|interface)")
+_RE_IDENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b")
+
 
 class GitIgnoreMatcher:
     """Lightweight, dependency-free .gitignore matcher."""
 
     def __init__(self, root_dir: Path):
         self.root_dir = root_dir.resolve()
+        self._root_str = str(self.root_dir)
         self.rules: list[tuple[bool, str, bool]] = []
         self._load_root_gitignore()
 
@@ -63,18 +80,18 @@ class GitIgnoreMatcher:
                 dir_only = line.endswith("/")
                 if dir_only:
                     line = line[:-1]
-                self.rules.append((is_neg, line, dir_only))
+                if line:
+                    self.rules.append((is_neg, line, dir_only))
         except Exception:
             pass
 
-    def is_ignored(self, path: Path, is_dir: bool = False) -> bool:
-        try:
-            rel = path.resolve().relative_to(self.root_dir).as_posix()
-        except ValueError:
-            rel = path.as_posix()
+    def is_ignored_rel(self, rel_posix: str, is_dir: bool = False) -> bool:
+        """Fast check using an already-computed POSIX path relative to root_dir."""
+        if not self.rules:
+            return False
 
         ignored = False
-        parts = rel.split("/")
+        parts = rel_posix.split("/")
 
         for is_neg, pat, dir_only in self.rules:
             if dir_only and not is_dir:
@@ -83,7 +100,7 @@ class GitIgnoreMatcher:
             match = False
             if "/" in pat:
                 clean_pat = pat.lstrip("/")
-                if fnmatch.fnmatch(rel, clean_pat) or fnmatch.fnmatch(rel, f"{clean_pat}/*"):
+                if fnmatch.fnmatch(rel_posix, clean_pat) or fnmatch.fnmatch(rel_posix, f"{clean_pat}/*"):
                     match = True
             else:
                 if any(fnmatch.fnmatch(part, pat) for part in parts):
@@ -93,6 +110,18 @@ class GitIgnoreMatcher:
                 ignored = not is_neg
 
         return ignored
+
+    def is_ignored(self, path: Path, is_dir: bool = False) -> bool:
+        if not self.rules:
+            return False
+        try:
+            rel = os.path.relpath(str(path), self._root_str).replace("\\", "/")
+            if rel.startswith("../"):
+                rel = path.resolve().relative_to(self.root_dir).as_posix()
+        except ValueError:
+            rel = path.as_posix()
+        return self.is_ignored_rel(rel, is_dir=is_dir)
+
 
 # Common programming file extensions
 CODE_EXTENSIONS = {
@@ -111,7 +140,7 @@ CODE_EXTENSIONS = {
 
 
 def estimate_tokens(text: str) -> int:
-    """Accurate BPE token estimate for code and identifiers (~3.7 chars/token)."""
+    """Estimate BPE token count for code and identifiers (~3.7 chars/token)."""
     if not text:
         return 0
     return max(1, math.ceil(len(text) / 3.7))
@@ -119,6 +148,8 @@ def estimate_tokens(text: str) -> int:
 
 class SymbolDef:
     """Represents a symbol definition (class, function, method)."""
+
+    __slots__ = ("name", "kind", "line", "signature", "docstring", "parent", "refs")
 
     def __init__(
         self,
@@ -135,7 +166,7 @@ class SymbolDef:
         self.line = line
         self.signature = signature
         self.docstring = docstring
-        self.parent = parent  # Name of parent class if method
+        self.parent = parent
         self.refs: set[str] = refs if refs is not None else set()
 
     def to_dict(self) -> dict[str, Any]:
@@ -146,12 +177,14 @@ class SymbolDef:
             "signature": self.signature,
             "docstring": self.docstring,
             "parent": self.parent,
-            "refs": sorted(list(self.refs)),
+            "refs": sorted(self.refs),
         }
 
 
 class FileSymbols:
     """Symbol definitions and identifier references for a single source file."""
+
+    __slots__ = ("rel_path", "lang", "defs", "refs")
 
     def __init__(self, rel_path: str, lang: str):
         self.rel_path = rel_path.replace("\\", "/")
@@ -205,7 +238,7 @@ class PythonASTExtractor(ast.NodeVisitor):
         prefix = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
         return f"{prefix}{node.name}({args_str}){ret_str}"
 
-    def visit_ClassDef(self, node: ast.ClassDef):
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
         sdef = SymbolDef(
             name=node.name,
             kind="class",
@@ -222,7 +255,7 @@ class PythonASTExtractor(ast.NodeVisitor):
         self.symbol_stack.pop()
         self.current_class = old_class
 
-    def visit_FunctionDef(self, node: ast.FunctionDef):
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         kind = "method" if self.current_class else "function"
         sdef = SymbolDef(
             name=node.name,
@@ -237,7 +270,7 @@ class PythonASTExtractor(ast.NodeVisitor):
         self.generic_visit(node)
         self.symbol_stack.pop()
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef):
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         kind = "method" if self.current_class else "function"
         sdef = SymbolDef(
             name=node.name,
@@ -252,26 +285,27 @@ class PythonASTExtractor(ast.NodeVisitor):
         self.generic_visit(node)
         self.symbol_stack.pop()
 
-    def visit_Name(self, node: ast.Name):
+    def visit_Name(self, node: ast.Name) -> None:
         if isinstance(node.ctx, ast.Load):
             self.refs.add(node.id)
             if self.symbol_stack:
                 self.symbol_stack[-1].refs.add(node.id)
         self.generic_visit(node)
 
-    def visit_Attribute(self, node: ast.Attribute):
+    def visit_Attribute(self, node: ast.Attribute) -> None:
         self.refs.add(node.attr)
         if self.symbol_stack:
             self.symbol_stack[-1].refs.add(node.attr)
         self.generic_visit(node)
 
 
-
 def extract_python_symbols(code: str, rel_path: str) -> FileSymbols:
     """Parse Python source code into FileSymbols."""
     fs = FileSymbols(rel_path, "python")
     try:
-        tree = ast.parse(code)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(code)
         extractor = PythonASTExtractor()
         extractor.visit(tree)
         fs.defs = extractor.defs
@@ -286,22 +320,8 @@ def extract_regex_symbols(code: str, rel_path: str, lang: str) -> FileSymbols:
     fs = FileSymbols(rel_path, lang)
     lines = code.splitlines()
 
-    class_pat = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?class\s+([A-Za-z0-9_]+)")
-    func_pat = re.compile(
-        r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_]+)\s*\((.*?)\)"
-    )
-    arrow_pat = re.compile(
-        r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_]+)\s*=\s*(?:async\s*)?\([^)]*\)\s*(?::\s*[^=]+)?\s*=>"
-    )
-    ts_interface_pat = re.compile(r"^\s*(?:export\s+)?interface\s+([A-Za-z0-9_]+)")
-    ts_type_pat = re.compile(r"^\s*(?:export\s+)?type\s+([A-Za-z0-9_]+)\s*(?:<[^>]+>)?\s*=")
-    rust_fn_pat = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)")
-    rust_struct_pat = re.compile(r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+([A-Za-z0-9_]+)")
-    go_func_pat = re.compile(r"^\s*func\s+(?:\([^)]+\)\s+)?([A-Za-z0-9_]+)")
-    go_type_pat = re.compile(r"^\s*type\s+([A-Za-z0-9_]+)\s+(?:struct|interface)")
-
     for idx, line in enumerate(lines, 1):
-        m = class_pat.search(line) or rust_struct_pat.search(line) or go_type_pat.search(line)
+        m = _RE_CLASS.search(line) or _RE_RUST_STRUCT.search(line) or _RE_GO_TYPE.search(line)
         if m:
             fs.defs.append(
                 SymbolDef(
@@ -313,7 +333,7 @@ def extract_regex_symbols(code: str, rel_path: str, lang: str) -> FileSymbols:
             )
             continue
 
-        m = ts_interface_pat.search(line) or ts_type_pat.search(line)
+        m = _RE_TS_INTERFACE.search(line) or _RE_TS_TYPE.search(line)
         if m:
             fs.defs.append(
                 SymbolDef(
@@ -325,7 +345,7 @@ def extract_regex_symbols(code: str, rel_path: str, lang: str) -> FileSymbols:
             )
             continue
 
-        m = func_pat.search(line) or arrow_pat.search(line) or rust_fn_pat.search(line) or go_func_pat.search(line)
+        m = _RE_FUNC.search(line) or _RE_ARROW.search(line) or _RE_RUST_FN.search(line) or _RE_GO_FUNC.search(line)
         if m:
             fs.defs.append(
                 SymbolDef(
@@ -337,19 +357,19 @@ def extract_regex_symbols(code: str, rel_path: str, lang: str) -> FileSymbols:
             )
             continue
 
-    tokens = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b", code))
-    fs.refs = tokens
+    fs.refs = set(_RE_IDENT.findall(code))
     return fs
 
 
-def parse_source_file(file_path: Path, root_path: Path) -> FileSymbols | None:
+def parse_source_file(file_path: Path, root_path: Path, rel_path: str | None = None) -> FileSymbols | None:
     """Parse a single source file into definitions and references."""
     ext = file_path.suffix.lower()
     if ext not in CODE_EXTENSIONS:
         return None
 
     lang = CODE_EXTENSIONS[ext]
-    rel_path = str(file_path.relative_to(root_path)).replace("\\", "/")
+    if rel_path is None:
+        rel_path = str(file_path.relative_to(root_path)).replace("\\", "/")
 
     try:
         content = file_path.read_text(encoding="utf-8", errors="ignore")
@@ -358,8 +378,7 @@ def parse_source_file(file_path: Path, root_path: Path) -> FileSymbols | None:
 
     if lang == "python":
         return extract_python_symbols(content, rel_path)
-    else:
-        return extract_regex_symbols(content, rel_path, lang)
+    return extract_regex_symbols(content, rel_path, lang)
 
 
 class RepoMapGraph:
@@ -373,19 +392,27 @@ class RepoMapGraph:
 
     def scan(self) -> None:
         """Scan directory and index all code files respecting .gitignore."""
-        for root, dirs, files in os.walk(self.root_dir):
-            dirs[:] = [
-                d
-                for d in dirs
-                if d not in DEFAULT_IGNORES
-                and not d.startswith(".")
-                and not self.gitignore.is_ignored(Path(root) / d, is_dir=True)
-            ]
-            for file in files:
-                file_path = Path(root) / file
-                if self.gitignore.is_ignored(file_path, is_dir=False):
+        root_str = str(self.root_dir)
+        for root, dirs, files in os.walk(root_str):
+            rel_dir = "" if root == root_str else os.path.relpath(root, root_str).replace("\\", "/")
+            kept_dirs: list[str] = []
+            for d in dirs:
+                if d in DEFAULT_IGNORES or d.startswith("."):
                     continue
-                fs = parse_source_file(file_path, self.root_dir)
+                d_rel = f"{rel_dir}/{d}" if rel_dir else d
+                if not self.gitignore.is_ignored_rel(d_rel, is_dir=True):
+                    kept_dirs.append(d)
+            dirs[:] = kept_dirs
+
+            for fname in files:
+                _, ext = os.path.splitext(fname)
+                if ext.lower() not in CODE_EXTENSIONS:
+                    continue
+                f_rel = f"{rel_dir}/{fname}" if rel_dir else fname
+                if self.gitignore.is_ignored_rel(f_rel, is_dir=False):
+                    continue
+                file_path = Path(root) / fname
+                fs = parse_source_file(file_path, self.root_dir, rel_path=f_rel)
                 if fs and (fs.defs or fs.refs):
                     self.files[fs.rel_path] = fs
                     for def_name in fs.def_names():
@@ -401,7 +428,7 @@ class RepoMapGraph:
 
         for src, fs_src in self.files.items():
             for ref_name in fs_src.refs:
-                target_files = self.def_to_files.get(ref_name, set())
+                target_files = self.def_to_files.get(ref_name)
                 if not target_files:
                     continue
                 weight = 1.0 / len(target_files)
@@ -441,10 +468,7 @@ class RepoMapGraph:
             for n in nodes:
                 v[n] = uniform_val
 
-        out_weights: dict[str, float] = {}
-        for u in nodes:
-            out_weights[u] = sum(adj[u].values())
-
+        out_weights: dict[str, float] = {u: sum(adj[u].values()) for u in nodes}
         p: dict[str, float] = {u: v[u] for u in nodes}
 
         for _ in range(max_iter):
@@ -484,26 +508,28 @@ class RepoMapGraph:
 
         lines = [f"{rel_path}:"]
 
-        classes: dict[str, list[SymbolDef]] = defaultdict(list)
+        class_defs: dict[str, SymbolDef] = {}
+        classes: dict[str, list[SymbolDef]] = {}
         top_level: list[SymbolDef] = []
 
         for d in fs.defs:
             if d.kind == "class":
-                classes[d.name] = []
+                class_defs[d.name] = d
+                classes.setdefault(d.name, [])
             elif d.parent and d.parent in classes:
                 classes[d.parent].append(d)
             else:
                 top_level.append(d)
 
-        for cls_name, methods in sorted(classes.items()):
-            cls_def = next((d for d in fs.defs if d.name == cls_name), None)
+        for cls_name in sorted(classes.keys()):
+            cls_def = class_defs.get(cls_name)
             doc = f'  # "{cls_def.docstring}"' if (detail_level >= 2 and cls_def and cls_def.docstring) else ""
             lines.append(f"  class {cls_name}:{doc}")
 
             if detail_level == 0:
                 lines.append("    ...")
             else:
-                for m in methods:
+                for m in classes[cls_name]:
                     if detail_level >= 2:
                         doc_m = f'  # "{m.docstring}"' if m.docstring else ""
                         lines.append(f"    {m.signature}:{doc_m}")
@@ -526,7 +552,7 @@ class RepoMapGraph:
         focus_files: list[str] | None = None,
         budget_tokens: int = 1200,
     ) -> str:
-        """Render ranked repository map within budget using binary search tuning."""
+        """Render ranked repository map fitted to budget_tokens via adaptive detail levels."""
         if not self.files:
             return "# Empty repository (no supported source files found)"
 
@@ -534,37 +560,37 @@ class RepoMapGraph:
         ranked_files = sorted(ranks.keys(), key=lambda f: ranks[f], reverse=True)
 
         header = f"# Repository Map (PPR Budget: ~{budget_tokens} tokens)\n"
-        budget_remaining = budget_tokens - estimate_tokens(header)
+        budget_remaining = max(50, budget_tokens - estimate_tokens(header))
+        target_min_files = min(4, len(ranked_files))
 
         for detail in (2, 1, 0):
-            blocks = []
+            blocks: list[str] = []
             cur_tokens = 0
             for f in ranked_files:
                 block = self.format_file_tree(f, detail_level=detail)
-                b_tokens = estimate_tokens(block + "\n")
+                b_tokens = estimate_tokens(block + "\n\n")
                 if cur_tokens + b_tokens <= budget_remaining:
                     blocks.append(block)
                     cur_tokens += b_tokens
-                else:
+                elif detail == 0 and not blocks:
+                    # Ensure at least the top-ranked file header is included when budget is very small
+                    compact_lines = block.splitlines()[:5]
+                    blocks.append("\n".join(compact_lines))
                     break
 
-            if len(blocks) >= min(4, len(ranked_files)) or detail == 0:
-                result = header + "\n" + "\n\n".join(blocks)
-                return result
+            if len(blocks) >= target_min_files or detail == 0:
+                return header + "\n" + "\n\n".join(blocks)
 
-        minimal_blocks = [self.format_file_tree(f, detail_level=0) for f in ranked_files[:10]]
-        return header + "\n" + "\n\n".join(minimal_blocks)
+        return header
 
     def get_symbol_subgraph(self, symbol_name: str) -> dict[str, Any]:
         """Find where symbol is defined and which files reference it."""
         defs = []
+        callers = []
         for path, fs in self.files.items():
             for d in fs.defs:
                 if d.name == symbol_name:
                     defs.append({"file": path, "symbol": d.to_dict()})
-
-        callers = []
-        for path, fs in self.files.items():
             if symbol_name in fs.refs:
                 callers.append(path)
 
@@ -573,7 +599,6 @@ class RepoMapGraph:
             "definitions": defs,
             "referencing_files": sorted(callers),
         }
-
 
     def build_symbol_graph(self) -> tuple[dict[str, list[dict[str, Any]]], dict[str, set[str]]]:
         """Build directed symbol-to-symbol dependency graph."""
@@ -584,18 +609,20 @@ class RepoMapGraph:
         for path, fs in self.files.items():
             for d in fs.defs:
                 all_def_names.add(d.name)
-                symbols_meta[d.name].append({
-                    "name": d.name,
-                    "file": path,
-                    "line": d.line,
-                    "kind": d.kind,
-                    "signature": d.signature,
-                    "docstring": d.docstring,
-                    "parent": d.parent,
-                    "refs": sorted(list(d.refs)),
-                })
+                symbols_meta[d.name].append(
+                    {
+                        "name": d.name,
+                        "file": path,
+                        "line": d.line,
+                        "kind": d.kind,
+                        "signature": d.signature,
+                        "docstring": d.docstring,
+                        "parent": d.parent,
+                        "refs": sorted(d.refs),
+                    }
+                )
 
-        for path, fs in self.files.items():
+        for fs in self.files.values():
             for d in fs.defs:
                 for ref in d.refs:
                     if ref in all_def_names and ref != d.name:
@@ -614,38 +641,29 @@ class RepoMapGraph:
         if start_symbol not in symbols_meta and end_symbol not in symbols_meta:
             return None
 
-        # 1. Forward BFS: start -> end
-        queue = [(start_symbol, [start_symbol])]
-        visited = {start_symbol}
-        found_path: list[str] | None = None
-
-        while queue:
-            curr, path = queue.pop(0)
-            if curr == end_symbol:
-                found_path = path
-                break
-            if len(path) > max_depth:
-                continue
-            for neighbor in adj.get(curr, set()):
-                if neighbor not in visited:
-                    visited.add(neighbor)
-                    queue.append((neighbor, path + [neighbor]))
-
-        # 2. Reverse BFS: end -> start
-        if not found_path:
-            queue = [(end_symbol, [end_symbol])]
-            visited = {end_symbol}
+        def _bfs(src: str, dst: str, graph: dict[str, set[str]]) -> list[str] | None:
+            queue: deque[tuple[str, list[str]]] = deque([(src, [src])])
+            visited = {src}
             while queue:
-                curr, path = queue.pop(0)
-                if curr == start_symbol:
-                    found_path = list(reversed(path))
-                    break
+                curr, path = queue.popleft()
+                if curr == dst:
+                    return path
                 if len(path) > max_depth:
                     continue
-                for neighbor in adj.get(curr, set()):
+                for neighbor in graph.get(curr, set()):
                     if neighbor not in visited:
                         visited.add(neighbor)
                         queue.append((neighbor, path + [neighbor]))
+            return None
+
+        # 1. Forward BFS: start -> end
+        found_path = _bfs(start_symbol, end_symbol, adj)
+
+        # 2. Reverse BFS: end -> start
+        if not found_path:
+            rev = _bfs(end_symbol, start_symbol, adj)
+            if rev:
+                found_path = list(reversed(rev))
 
         # 3. Undirected fallback BFS
         if not found_path:
@@ -654,19 +672,7 @@ class RepoMapGraph:
                 for v in nbrs:
                     undirected[u].add(v)
                     undirected[v].add(u)
-            queue = [(start_symbol, [start_symbol])]
-            visited = {start_symbol}
-            while queue:
-                curr, path = queue.pop(0)
-                if curr == end_symbol:
-                    found_path = path
-                    break
-                if len(path) > max_depth:
-                    continue
-                for neighbor in undirected.get(curr, set()):
-                    if neighbor not in visited:
-                        visited.add(neighbor)
-                        queue.append((neighbor, path + [neighbor]))
+            found_path = _bfs(start_symbol, end_symbol, undirected)
 
         if not found_path:
             return None
@@ -683,8 +689,8 @@ class RepoMapGraph:
     ) -> list[dict[str, Any]]:
         """Identify symbols mentioned in query/error and trace their caller lineages."""
         symbols_meta, adj = self.build_symbol_graph()
-        tokens = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b", query))
-        matched_symbols = [t for t in tokens if t in symbols_meta]
+        tokens = set(_RE_IDENT.findall(query))
+        matched_symbols = sorted(t for t in tokens if t in symbols_meta)
 
         if not matched_symbols:
             return []
@@ -698,9 +704,9 @@ class RepoMapGraph:
         for sym in matched_symbols:
             callers = []
             visited = {sym}
-            queue = [(sym, 0)]
+            queue: deque[tuple[str, int]] = deque([(sym, 0)])
             while queue:
-                curr, depth = queue.pop(0)
+                curr, depth = queue.popleft()
                 if depth > 0 and curr in symbols_meta:
                     callers.append(symbols_meta[curr][0])
                 if depth >= max_depth:
@@ -710,17 +716,19 @@ class RepoMapGraph:
                         visited.add(caller)
                         queue.append((caller, depth + 1))
 
-            chains.append({
-                "target_symbol": symbols_meta[sym][0],
-                "upstream_callers": callers[:5],
-                "downstream_dependencies": [
-                    symbols_meta[callee][0] for callee in adj.get(sym, set()) if callee in symbols_meta
-                ][:5],
-            })
+            chains.append(
+                {
+                    "target_symbol": symbols_meta[sym][0],
+                    "upstream_callers": callers[:5],
+                    "downstream_dependencies": [
+                        symbols_meta[callee][0] for callee in adj.get(sym, set()) if callee in symbols_meta
+                    ][:5],
+                }
+            )
         return chains
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description="Antigravity Personalized PageRank RepoMap")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -760,12 +768,14 @@ def main():
             print(f"RepoMap written to {args.out} (~{estimate_tokens(output)} tokens)")
         else:
             print(output)
+        return 0
 
-    elif args.command == "subgraph":
+    if args.command == "subgraph":
         res = graph.get_symbol_subgraph(args.symbol)
         print(json.dumps(res, indent=2))
+        return 0
 
-    elif args.command == "summary":
+    if args.command == "summary":
         nodes, adj = graph.build_adj_matrix()
         total_defs = sum(len(fs.defs) for fs in graph.files.values())
         print(
@@ -780,12 +790,13 @@ def main():
                 indent=2,
             )
         )
+        return 0
 
-    elif args.command == "path":
+    if args.command == "path":
         res = graph.find_causal_path(args.from_sym, args.to_sym)
         if not res:
             print(f"No causal path found between '{args.from_sym}' and '{args.to_sym}'.")
-            sys.exit(1)
+            return 1
         if args.json:
             print(json.dumps(res, indent=2))
         else:
@@ -795,12 +806,13 @@ def main():
                 sig = item.get("signature") or item["name"]
                 print(f"  {idx}. {item['name']} ({item.get('file', '?')}:{item.get('line', '?')})")
                 print(f"     {sig}")
+        return 0
 
-    elif args.command == "causal":
+    if args.command == "causal":
         res = graph.find_causal_chain_for_query(args.query)
         if not res:
             print(f"No indexed symbols identified in query: {args.query}")
-            sys.exit(1)
+            return 1
         if args.json:
             print(json.dumps(res, indent=2))
         else:
@@ -815,7 +827,10 @@ def main():
                     print("  Downstream Callees:")
                     for callee in chain["downstream_dependencies"]:
                         print(f"    -> {callee['name']} ({callee.get('file', '?')}:{callee.get('line', '?')})")
+        return 0
+
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -119,7 +119,7 @@ export class ParserService {
     def test_unified_cli_dispatches(self):
         import io
 
-        from antigravity_cheaper import cli
+        from antigravity_cheaper import __version__, cli
 
         old_argv = sys.argv
         old_stdout = sys.stdout
@@ -128,7 +128,7 @@ export class ParserService {
             sys.argv = ["agyc", "--version"]
             exit_code = cli.main()
             self.assertEqual(exit_code, 0)
-            self.assertIn("antigravity-cheaper v1.0.0", sys.stdout.getvalue())
+            self.assertIn(f"antigravity-cheaper v{__version__}", sys.stdout.getvalue())
 
             sys.stdout = io.StringIO()
             sys.argv = ["agyc", "--help"]

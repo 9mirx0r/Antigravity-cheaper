@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""
-agy_handoff.py - Deterministic Local Handoff Router & Circuit Breaker
+"""agy_handoff.py - Deterministic Local Handoff Router & Circuit Breaker.
+
 Part of the token-guard skill for Google Antigravity.
 
-Implements the Local Threshold Routing pattern discovered in Astra-cheap V2:
+Implements the Local Threshold Routing pattern:
 1. Evaluates artifact size locally (0 LLM calls).
 2. If size <= full_limit (~24KB / ~6k tokens), selects route 'full' to eliminate
    costly expansion rounds (+97% tokens in multi-turn delegation).
@@ -13,11 +13,14 @@ Implements the Local Threshold Routing pattern discovered in Astra-cheap V2:
 4. Otherwise, generates a bounded view pack with optional literal focus.
 """
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 # Import local sibling agy_pack if available
@@ -51,15 +54,28 @@ def prepare_handoff(
     context: int = 2,
     root_dir: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Deterministically decides whether to deliver full content or a bounded pack.
+    """Deterministically decide whether to deliver full content or a bounded pack.
 
     Returns a dictionary with routing metadata and payload.
     Raises CircuitBreakerError if 2+ recoveries occurred on unchanged source.
     """
-    abs_path = os.path.abspath(source_path)
-    if not os.path.exists(abs_path):
+    source_resolved = Path(source_path).resolve()
+    if not source_resolved.exists():
         raise FileNotFoundError(f"Source file not found: {source_path}")
+
+    # Enforce root_dir boundary consistently on both 'full' and 'pack' routes
+    if root_dir is not None:
+        root_resolved = Path(root_dir).resolve()
+        try:
+            display_source = source_resolved.relative_to(root_resolved).as_posix()
+        except ValueError as exc:
+            raise ValueError(
+                f"Source file '{source_resolved}' must reside within root '{root_resolved}'"
+            ) from exc
+    else:
+        display_source = str(source_resolved).replace("\\", "/")
+
+    abs_path = str(source_resolved)
     file_size = os.path.getsize(abs_path)
     if file_size > full_limit * 4:
         # File is guaranteed to exceed full_limit; stream compute sha256 without giant buffer
@@ -70,7 +86,7 @@ def prepare_handoff(
                 hasher.update(chunk)
                 total_lines += chunk.count(b"\n")
         current_sha256 = hasher.hexdigest()
-        total_chars = file_size  # upper bound approximation for threshold routing
+        total_chars = file_size
         raw_bytes_len = file_size
         content_str = None
     else:
@@ -92,14 +108,14 @@ def prepare_handoff(
             f"Circuit breaker tripped: {recovery_attempts} consecutive recovery attempts "
             f"on unchanged source (sha256={current_sha256[:12]}...). "
             "Repeated packing blocked to prevent expansion token spiral (+97%). "
-            "Switch to direct focused inspection (e.g. view_file with specific lines or contains filter)."
+            "Switch to direct focused inspection (e.g. read_file/view_file with specific lines or contains filter)."
         )
 
     # 2. Threshold routing decision
     if total_chars <= full_limit:
         return {
             "route": "full",
-            "source": os.path.relpath(abs_path, root_dir) if root_dir else abs_path,
+            "source": display_source,
             "sha256": current_sha256,
             "total_bytes": raw_bytes_len,
             "total_chars": total_chars,
@@ -107,31 +123,31 @@ def prepare_handoff(
             "content": content_str,
             "task": task,
             "acceptance": acceptance,
-            "reason": f"Content ({total_chars} chars) is under full threshold ({full_limit} chars). 1-turn direct delivery."
-        }
-    else:
-        pack_data = agy_pack.pack_file(
-            source_path=abs_path,
-            max_chars=pack_limit,
-            root_dir=root_dir,
-            contains=contains,
-            context=context,
-        )
-        return {
-            "route": "pack",
-            "source": os.path.relpath(abs_path, root_dir) if root_dir else abs_path,
-            "sha256": current_sha256,
-            "total_bytes": raw_bytes_len,
-            "total_chars": total_chars,
-            "total_lines": total_lines,
-            "pack": pack_data,
-            "task": task,
-            "acceptance": acceptance,
-            "reason": f"Content ({total_chars} chars) exceeds full threshold ({full_limit} chars). Bounded view generated."
+            "reason": f"Content ({total_chars} chars) is under full threshold ({full_limit} chars). 1-turn direct delivery.",
         }
 
+    pack_data = agy_pack.pack_file(
+        source_path=abs_path,
+        max_chars=pack_limit,
+        root_dir=root_dir,
+        contains=contains,
+        context=context,
+    )
+    return {
+        "route": "pack",
+        "source": display_source,
+        "sha256": current_sha256,
+        "total_bytes": raw_bytes_len,
+        "total_chars": total_chars,
+        "total_lines": total_lines,
+        "pack": pack_data,
+        "task": task,
+        "acceptance": acceptance,
+        "reason": f"Content ({total_chars} chars) exceeds full threshold ({full_limit} chars). Bounded view generated.",
+    }
 
-def main():
+
+def main() -> int:
     parser = argparse.ArgumentParser(description="Deterministic local handoff router and circuit breaker.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -145,7 +161,7 @@ def main():
     prep_parser.add_argument("--acceptance", type=str, default=None, help="Acceptance criteria")
     prep_parser.add_argument("--contains", type=str, default=None, help="Literal substring filter for packed view")
     prep_parser.add_argument("--context", type=int, default=2, help="Lines of context around literal matches")
-    prep_parser.add_argument("--root", type=str, default=".", help="Root security boundary")
+    prep_parser.add_argument("--root", type=str, default=None, help="Optional root security boundary")
     prep_parser.add_argument("--out", "-o", type=str, default=None, help="Output JSON path (default stdout)")
 
     args = parser.parse_args()
@@ -171,14 +187,16 @@ def main():
                 print(f"Handoff packet written to: {args.out} (route: {result['route']})")
             else:
                 print(output_json)
-            sys.exit(0)
+            return 0
         except CircuitBreakerError as e:
             sys.stderr.write(f"ERROR [CircuitBreaker]: {e}\n")
-            sys.exit(2)
+            return 2
         except Exception as e:
             sys.stderr.write(f"ERROR: {e}\n")
-            sys.exit(1)
+            return 1
+
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

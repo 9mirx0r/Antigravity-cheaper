@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""
-Noise Sanitizer - PreToolUse Hook & Output Filter for Antigravity (AGY)
+"""Noise Sanitizer - PreToolUse Hook & Output Filter for Antigravity (AGY).
 
 Intercepts 'run_command' tool calls and filters outputs to enforce token discipline:
-1. Pipeline Safety (RTK lesson): Detects pipes to machine-readable utilities (xargs, wc, awk, etc.)
+1. Pipeline Safety: Detects pipes to machine-readable utilities (xargs, wc, awk, jq, etc.)
    and skips alteration to preserve streaming pipeline contracts.
-2. Blocks 'cat' or 'type' over large files (redirects model to 'view_file').
-3. Wraps test runners ('npm test', 'pytest', 'cargo test', etc.) to redirect full output
-   to '.gemini/scratch/test_output.log', emit only the tail and failure summary,
-   and provide an executable recovery hint (Tee Hint).
+2. Blocks 'cat', 'type', or 'Get-Content' over large files (redirects to 'read_file' / 'view_file').
+3. Wraps test runners ('pytest', 'uv run pytest', 'npm test', 'cargo test', 'go test', etc.)
+   to save full output to '.gemini/scratch/test_output.log', emit only the tail + recovery hint,
+   while strictly preserving the original command's exit code.
 4. Optimizes unpaged 'git log' commands by injecting '-n 15 --oneline'.
-5. Never-Worse Invariant: Mathematically guarantees that filtered output never consumes more tokens than raw.
-6. ANSI Escape Stripping: Removes terminal control sequences and styling codes.
-7. Short-circuits known 'Clean / Up-to-date' states.
+5. Never-Worse Invariant: Guarantees filtered output never exceeds raw token count.
+6. ANSI Escape Stripping & clean-state short-circuiting.
 """
+
+from __future__ import annotations
 
 import argparse
 import io
@@ -24,17 +24,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Configure stdin and stdout to UTF-8 to prevent Windows codepage corruption
-if hasattr(sys.stdin, "reconfigure"):
-    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
-elif hasattr(sys.stdin, "buffer"):
-    sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
-
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-elif hasattr(sys.stdout, "buffer"):
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-
 # Thresholds for classifying a file as "large"
 LARGE_FILE_BYTES_THRESHOLD = 2048  # ~2 KB
 LARGE_FILE_LINES_THRESHOLD = 40
@@ -42,19 +31,23 @@ LARGE_FILE_LINES_THRESHOLD = 40
 # ANSI escape sequence regex
 ANSI_ESCAPE_REGEX = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
-# Known test runner regex patterns
+# Known test runner patterns anchored at command boundaries (not inside commit messages/echo)
+_CMD_START = r"(?:^|[;&|]\s*)(?:(?:uv\s+run(?:\s+--[^\s]+(?:\s+[^\s]+)?)*\s+)|(?:env\s+\S+=\S+\s+))?"
 TEST_RUNNER_PATTERNS = [
-    r"\bpytest\b",
-    r"\bpython\s+(?:-m\s+)?(?:unittest|pytest)\b",
-    r"\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b",
-    r"\bnpx\s+(?:jest|vitest|mocha|pytest)\b",
-    r"\b(?:vitest|jest|mocha)\b",
-    r"\bcargo\s+test\b",
-    r"\bgo\s+test\b",
-    r"\b(?:mvn|gradle|gradlew)\s+test\b",
-    r"\bdotnet\s+test\b",
+    rf"{_CMD_START}pytest\b",
+    rf"{_CMD_START}python3?\s+(?:-m\s+)?(?:unittest|pytest)\b",
+    rf"{_CMD_START}(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b",
+    rf"{_CMD_START}npx\s+(?:jest|vitest|mocha|pytest)\b",
+    rf"{_CMD_START}(?:vitest|jest|mocha)\b",
+    rf"{_CMD_START}cargo\s+test\b",
+    rf"{_CMD_START}go\s+test\b",
+    rf"{_CMD_START}(?:mvn|gradle|gradlew)\s+test\b",
+    rf"{_CMD_START}dotnet\s+test\b",
 ]
 TEST_RUNNER_REGEX = re.compile("|".join(TEST_RUNNER_PATTERNS), re.IGNORECASE)
+
+# Skip wrapping quick metadata queries (e.g. `pytest --version`, `pytest --help`)
+NON_EXEC_TEST_FLAGS = re.compile(r"\s(?:--version|-V|--help|-h)(?:\s|$)", re.IGNORECASE)
 
 # Patterns for cat / type / Get-Content
 CAT_TYPE_REGEX = re.compile(
@@ -62,9 +55,10 @@ CAT_TYPE_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-# Patterns indicating output is already paged or bounded in shell
+# Patterns indicating output is already paged or bounded in shell (pipes or PowerShell -Tail/-Head/-TotalCount)
 PAGING_PIPES_REGEX = re.compile(
-    r"\|\s*(?:head|tail|more|less|Select-Object\s+-(?:First|Last)|select\s+-(?:first|last)|sls|grep|findstr)\b",
+    r"(?:\|\s*(?:head|tail|more|less|Select-Object\s+-(?:First|Last)|select\s+-(?:first|last)|sls|grep|findstr)\b)"
+    r"|(?:\s-(?:Tail|Head|TotalCount|First)\s+\d+\b)",
     re.IGNORECASE,
 )
 
@@ -74,8 +68,8 @@ MACHINE_PIPE_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-# Pattern for git log
-GIT_LOG_REGEX = re.compile(r"\bgit\s+log\b", re.IGNORECASE)
+# Pattern for git log at command boundary
+GIT_LOG_REGEX = re.compile(r"(?:^|[;&|]\s*)git\s+(?:-C\s+\S+\s+)?log\b", re.IGNORECASE)
 
 # Pattern indicating explicit paging in git log
 GIT_LOG_PAGED_REGEX = re.compile(
@@ -83,44 +77,53 @@ GIT_LOG_PAGED_REGEX = re.compile(
     re.IGNORECASE,
 )
 
+CODE_EXTENSIONS = {
+    ".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".java", ".c", ".cpp", ".h",
+    ".json", ".jsonl", ".log", ".txt", ".md", ".html", ".css", ".csv", ".yml", ".yaml",
+    ".toml", ".xml", ".sql",
+}
+
+
+def _configure_utf8_stdio() -> None:
+    """Configure stdin/stdout to UTF-8 on demand (avoids module import side effects)."""
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    elif hasattr(sys.stdin, "buffer"):
+        sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    elif hasattr(sys.stdout, "buffer"):
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+
 
 def estimate_tokens(text: str) -> int:
-    """Calculates a conservative token estimate (ceil(len / 4.0))."""
+    """Calculate a conservative token estimate (ceil(len / 4.0))."""
     if not text:
         return 0
     return (len(text) + 3) // 4
 
 
 def never_worse(raw: str, filtered: str) -> str:
-    """
-    Never-Worse Invariant (RTK / Caveman):
-    Guarantees that the filtered text never consumes more estimated tokens than the raw version.
-    If tokens(filtered) > tokens(raw), returns raw.
-    """
+    """Guarantee filtered text never consumes more estimated tokens than raw."""
     if estimate_tokens(filtered) <= estimate_tokens(raw):
         return filtered
     return raw
 
 
 def strip_ansi(text: str) -> str:
-    """Removes ANSI escape codes (colors, cursor positions, terminal styles)."""
+    """Remove ANSI escape codes (colors, cursor positions, terminal styles)."""
     return ANSI_ESCAPE_REGEX.sub("", text)
 
 
 def sanitize_output(output_text: str, command: str = "") -> str:
-    """
-    Post-execution sanitizer:
-    - Strips ANSI codes.
-    - Short-circuits clean/up-to-date states to minimal tokens.
-    - Enforces the Never-Worse invariant.
-    """
+    """Post-execution sanitizer: strip ANSI, short-circuit clean states, enforce Never-Worse."""
     if not output_text:
         return ""
 
     clean = strip_ansi(output_text)
     stripped = clean.strip()
 
-    # Short-circuit clean states
     cmd_lower = command.lower()
     if "git status" in cmd_lower:
         if "nothing to commit, working tree clean" in stripped.lower():
@@ -133,8 +136,8 @@ def sanitize_output(output_text: str, command: str = "") -> str:
 
 
 def _is_large_file(file_path: str, cwd: str) -> tuple[bool, str]:
-    """Inspects file size and line count to determine if it violates bounding rules."""
-    clean_path = file_path.strip('"\'')
+    """Inspect file size and line count to determine if it violates bounding rules."""
+    clean_path = file_path.strip("\"'")
     target_file = None
 
     candidates = [
@@ -161,28 +164,27 @@ def _is_large_file(file_path: str, cwd: str) -> tuple[bool, str]:
             pass
 
     ext = os.path.splitext(clean_path)[1].lower()
-    code_extensions = {".py", ".js", ".ts", ".jsx", ".tsx", ".json", ".log", ".txt", ".md", ".html", ".css", ".csv", ".yml", ".yaml"}
-    if ext in code_extensions and not target_file:
+    if ext in CODE_EXTENSIONS and not target_file:
         return True, "unbounded source or data file"
 
     return False, ""
 
 
 def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
-    """Evaluates CommandLine and returns the AGY PreToolUse decision."""
+    """Evaluate CommandLine and return the Antigravity PreToolUse decision."""
     if not cmd_line or not cmd_line.strip():
         return {"decision": "allow"}
 
     stripped_cmd = cmd_line.strip()
 
-    # 0. Pipeline Safety: If feeding xargs, wc, awk, etc., do NOT alter formatting
+    # 0. Pipeline Safety: If feeding xargs, wc, awk, jq, etc., do NOT alter formatting
     if MACHINE_PIPE_REGEX.search(stripped_cmd):
         return {
             "decision": "allow",
             "reason": "Machine pipeline detected (| xargs/wc/awk/etc.): raw stream preserved for contract integrity.",
         }
 
-    # 1. Rule: Prohibit 'cat' or 'type' over large files
+    # 1. Rule: Prohibit 'cat' / 'type' / 'Get-Content' over large files
     cat_match = CAT_TYPE_REGEX.search(stripped_cmd)
     if cat_match:
         has_limiting_pipe = bool(PAGING_PIPES_REGEX.search(stripped_cmd))
@@ -195,13 +197,17 @@ def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
                         "decision": "deny",
                         "reason": (
                             f"Command denied by token discipline policy: "
-                            f"Direct dump via 'cat/type' detected on '{target_arg}' ({reason_detail}). "
-                            f"To preserve context window, use 'view_file' with 'StartLine' and 'EndLine'."
+                            f"Direct dump via 'cat/type/Get-Content' detected on '{target_arg}' ({reason_detail}). "
+                            f"To preserve context window, use 'read_file' (or 'view_file') with 'StartLine' and 'EndLine'."
                         ),
                     }
 
-    # 2. Rule: Test runners ('npm test', 'pytest', 'cargo test', etc.)
-    if "test_output.log" not in stripped_cmd and TEST_RUNNER_REGEX.search(stripped_cmd):
+    # 2. Rule: Test runners ('pytest', 'uv run pytest', 'npm test', 'cargo test', etc.)
+    if (
+        "test_output.log" not in stripped_cmd
+        and TEST_RUNNER_REGEX.search(stripped_cmd)
+        and not NON_EXEC_TEST_FLAGS.search(stripped_cmd)
+    ):
         log_rel_dir = ".gemini/scratch"
         log_rel_file = ".gemini/scratch/test_output.log"
         tail_lines = 35
@@ -210,27 +216,31 @@ def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
             wrapped_cmd = (
                 f"if (!(Test-Path -Path '{log_rel_dir}')) {{ "
                 f"New-Item -ItemType Directory -Force -Path '{log_rel_dir}' | Out-Null }}; "
+                f"$global:LASTEXITCODE = 0; "
                 f"& {{ {stripped_cmd} }} *>&1 | "
                 f"Out-File -FilePath '{log_rel_file}' -Encoding utf8; "
+                f"$__agy_ec = if ($null -ne $LASTEXITCODE) {{ $LASTEXITCODE }} elseif ($?) {{ 0 }} else {{ 1 }}; "
                 f"Get-Content '{log_rel_file}' -Tail {tail_lines}; "
-                f"Write-Output '[full output saved to: {log_rel_file}]'"
+                f"Write-Output '[full output saved to: {log_rel_file}]'; "
+                f"exit $__agy_ec"
             )
         else:
             wrapped_cmd = (
                 f"mkdir -p '{log_rel_dir}' && "
-                f"({stripped_cmd}) 2>&1 | tee '{log_rel_file}' | tail -n {tail_lines} && "
-                f"echo '[full output saved to: {log_rel_file}]'"
+                f"({stripped_cmd}) > '{log_rel_file}' 2>&1; "
+                f"__agy_ec=$?; "
+                f"tail -n {tail_lines} '{log_rel_file}'; "
+                f"echo '[full output saved to: {log_rel_file}]'; "
+                f"exit $__agy_ec"
             )
 
         return {
             "decision": "allow",
             "reason": (
                 "Test runner detected: full output redirected to '.gemini/scratch/test_output.log' "
-                f"and bounded to last {tail_lines} lines with recovery hint (Tee Hint)."
+                f"and bounded to last {tail_lines} lines with exit-code preservation (Tee Hint)."
             ),
-            "overwrite": {
-                "CommandLine": wrapped_cmd
-            },
+            "overwrite": {"CommandLine": wrapped_cmd},
         }
 
     # 3. Rule: Unpaged 'git log'
@@ -248,26 +258,28 @@ def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
                     "Unbounded 'git log' detected: optimized with '-n 15 --oneline' "
                     "to safeguard context window."
                 ),
-                "overwrite": {
-                    "CommandLine": modified_cmd
-                },
+                "overwrite": {"CommandLine": modified_cmd},
             }
 
     return {"decision": "allow"}
 
 
 def main(argv: list[str] | None = None) -> int:
-    # If called with CLI flags (e.g. from `agy sanitize`)
+    # CLI mode (e.g. `agyc sanitize ...` or `agy-sanitize --cmd ...`)
     if argv is not None or (len(sys.argv) > 1 and sys.argv[1] not in ("-",)):
         parser = argparse.ArgumentParser(
             description="Sanitize command lines and filter terminal outputs to suppress token noise.",
-            prog="agy sanitize",
+            prog="agyc sanitize",
         )
         parser.add_argument("--cmd", help="Evaluate PreToolUse decision on a command line.")
         parser.add_argument("--cwd", default="", help="Working directory context for file checks.")
         parser.add_argument("--filter", help="Sanitize terminal output text (strip ANSI and clean states).")
         parser.add_argument("--file", type=Path, help="Read and sanitize output from a file.")
-        parser.add_argument("--strip-ansi", action="store_true", help="Strip ANSI escape sequences from input.")
+        parser.add_argument(
+            "--strip-ansi",
+            action="store_true",
+            help="Strip ANSI escape sequences only (from --filter, --file, or stdin).",
+        )
 
         args = parser.parse_args(argv)
 
@@ -276,8 +288,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(decision, indent=2))
             return 0
 
-        if args.filter:
-            print(sanitize_output(args.filter))
+        if args.filter is not None:
+            print(strip_ansi(args.filter) if args.strip_ansi else sanitize_output(args.filter))
             return 0
 
         if args.file:
@@ -285,13 +297,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"File not found: {args.file}", file=sys.stderr)
                 return 1
             text = args.file.read_text(encoding="utf-8", errors="replace")
-            print(sanitize_output(text))
+            print(strip_ansi(text) if args.strip_ansi else sanitize_output(text))
+            return 0
+
+        if args.strip_ansi:
+            _configure_utf8_stdio()
+            print(strip_ansi(sys.stdin.read()), end="")
             return 0
 
         parser.print_help()
         return 0
 
-    # Antigravity stdio JSON hook mode
+    # Antigravity stdio JSON PreToolUse hook mode
+    _configure_utf8_stdio()
     try:
         raw_input_data = sys.stdin.read()
         if not raw_input_data or not raw_input_data.strip():
@@ -301,11 +319,18 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(raw_input_data)
         tool_call = payload.get("toolCall", {})
         tool_name = tool_call.get("name", "")
-        args = tool_call.get("args", {})
+        tool_args = tool_call.get("args", {})
 
         if tool_name == "run_command":
-            cmd_line = args.get("CommandLine", "")
-            cwd = args.get("Cwd", "") or os.getcwd()
+            cmd_line = tool_args.get("CommandLine", "")
+            # Antigravity 2.0 hook contract passes top-level camelCase `cwd` & `workspacePaths`
+            workspace_paths = payload.get("workspacePaths") or []
+            cwd = (
+                payload.get("cwd")
+                or tool_args.get("Cwd")
+                or (workspace_paths[0] if workspace_paths else "")
+                or os.getcwd()
+            )
             response = process_command(cmd_line, cwd)
         else:
             response = {"decision": "allow"}

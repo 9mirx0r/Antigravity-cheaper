@@ -55,15 +55,13 @@ def pack_file(
 
     file_size = source_resolved.stat().st_size
     if file_size > 25 * 1024 * 1024:
-        # Stream read for large files to avoid massive buffer allocation
+        # Single-pass streaming hash + line collection for >25MB files
         hasher = hashlib.sha256()
-        raw_lines = []
-        with source_resolved.open("r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                raw_lines.append(line.rstrip("\r\n"))
+        raw_lines: list[str] = []
         with source_resolved.open("rb") as fb:
-            for chunk in iter(lambda: fb.read(65536), b""):
-                hasher.update(chunk)
+            for raw_line in fb:
+                hasher.update(raw_line)
+                raw_lines.append(raw_line.decode("utf-8", errors="replace").rstrip("\r\n"))
         file_sha256 = hasher.hexdigest()
         total_chars = file_size
         total_lines = len(raw_lines)
@@ -109,13 +107,17 @@ def pack_file(
     priority_contains: list[int] = []
     priority_contains_context: list[int] = []
     if contains:
+        contains_set: set[int] = set()
+        context_set: set[int] = set()
         for idx, line in enumerate(raw_lines, start=1):
             if contains in line:
                 priority_contains.append(idx)
+                contains_set.add(idx)
         for c_idx in priority_contains:
             for offset in range(-context, context + 1):
                 ctx_line = c_idx + offset
-                if 1 <= ctx_line <= total_lines and ctx_line not in priority_contains and ctx_line not in priority_contains_context:
+                if 1 <= ctx_line <= total_lines and ctx_line not in contains_set and ctx_line not in context_set:
+                    context_set.add(ctx_line)
                     priority_contains_context.append(ctx_line)
 
     seen_failure_texts: set[str] = set()
@@ -150,9 +152,11 @@ def pack_file(
         nonlocal current_chars
         if line_idx in selected_set or line_idx < 1 or line_idx > total_lines:
             return True
-        line_len = len(raw_lines[line_idx - 1]) + 1
-        # Reserve some margin for line number prefixes and elision markers (~150 chars)
-        if current_chars + line_len > (max_chars - 150) and len(selected_set) > 0:
+        # Account for "<line_no>: " prefix + newline
+        line_len = len(raw_lines[line_idx - 1]) + len(str(line_idx)) + 3
+        # Reserve margin for elision markers (~150 chars)
+        budget_cap = max(64, max_chars - 150)
+        if current_chars + line_len > budget_cap and len(selected_set) > 0:
             return False
         selected_set.add(line_idx)
         current_chars += line_len

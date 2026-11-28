@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Top-level test runner for Antigravity-Cheaper.
 
-Discovers and executes all 49 unit tests across:
-- Tree-sitter AST & Personalized PageRank RepoMap (agy_repomap)
+Discovers and executes all unit and regression tests across:
+- Python AST & multi-language Personalized PageRank RepoMap (agy_repomap)
 - Hardware-Invariant Prefix Locking & Merkle trees (agy_prefix_lock)
 - Zero-Tax SQLite FTS5 Persistent Memory (agy_memory)
 - Autonomous Cognitive Pipeline & Swarm Decomposer (agy_pipeline)
-- AST Elision, Bounded Slicing, Dependency Capsules & Telemetry Ledger
+- Multi-language AST Elision, Bounded Slicing, Dependency Capsules, Telemetry Ledger & MCP Server
 """
 import sys
 import unittest

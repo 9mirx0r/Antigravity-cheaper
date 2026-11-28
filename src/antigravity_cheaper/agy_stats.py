@@ -9,60 +9,78 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
 
 from . import __version__, agy_cache_advisor, agy_ledger
+from .agy_repomap import DEFAULT_IGNORES
+
+SOURCE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs"}
+
+
+def _count_source_files(root_dir: Path) -> int:
+    """Count supported source modules while pruning ignored/hidden directories."""
+    count = 0
+    for _, dirs, files in os.walk(root_dir):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in DEFAULT_IGNORES]
+        for fname in files:
+            _, ext = os.path.splitext(fname)
+            if ext.lower() in SOURCE_EXTENSIONS:
+                count += 1
+    return count
 
 
 def collect_stats(root_dir: Path) -> dict[str, Any]:
-    """Collects comprehensive health and usage statistics across the workspace."""
-    # 1. Source files & Symbols
-    source_files = []
-    for ext in ("*.py", "*.js", "*.ts", "*.jsx", "*.tsx"):
-        for p in root_dir.glob(f"**/{ext}"):
-            # ignore hidden, venv, pycache
-            parts = p.parts
-            if any(part.startswith(".") or part in ("venv", ".venv", "__pycache__", "build", "dist") for part in parts):
-                continue
-            source_files.append(p)
-
-    total_files = len(source_files)
+    """Collect comprehensive health and usage statistics across the workspace."""
+    # 1. Source files (Python, JS, TS, Go, Rust)
+    total_files = _count_source_files(root_dir)
 
     # 2. SQLite Persistent Memory
     mem_db = root_dir / ".local" / "memory.db"
-    topics_dict: dict[str, int] = {}
-    memory_stats: dict[str, Any] = {"exists": False, "count": 0, "size_bytes": 0, "topics": topics_dict}
+    categories_dict: dict[str, int] = {}
+    memory_stats: dict[str, Any] = {
+        "exists": False,
+        "count": 0,
+        "size_bytes": 0,
+        "categories": categories_dict,
+        "topics": categories_dict,  # backward-compatible alias
+    }
     if mem_db.exists():
         try:
             memory_stats["exists"] = True
             memory_stats["size_bytes"] = mem_db.stat().st_size
             conn = sqlite3.connect(str(mem_db))
-            cur = conn.cursor()
-            cur.execute("SELECT topic, COUNT(*) FROM memories GROUP BY topic")
-            for topic, count in cur.fetchall():
-                topics_dict[topic] = count
-            cur.execute("SELECT COUNT(*) FROM memories")
-            row = cur.fetchone()
-            memory_stats["count"] = row[0] if row else 0
-            conn.close()
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT category, COUNT(*) FROM memories GROUP BY category")
+                for category, count in cur.fetchall():
+                    categories_dict[category] = count
+                cur.execute("SELECT COUNT(*) FROM memories")
+                row = cur.fetchone()
+                memory_stats["count"] = row[0] if row else 0
+            finally:
+                conn.close()
         except Exception:
             pass
 
-    # 3. Prefix Lock Manifest
-    manifest_path = root_dir / ".prefix_lock.json"
-    prefix_stats = {"locked": False, "merkle_root": None, "file_count": 0}
-    if manifest_path.exists():
-        try:
-            with open(manifest_path, encoding="utf-8") as f:
-                mdata = json.load(f)
-                prefix_stats["locked"] = True
-                prefix_stats["merkle_root"] = mdata.get("merkle_root")
-                prefix_stats["file_count"] = len(mdata.get("files", []))
-        except Exception:
-            pass
+    # 3. Prefix Lock Manifest (support both .prefix_lock.json and prefix_lock.json)
+    prefix_stats: dict[str, Any] = {"locked": False, "merkle_root": None, "file_count": 0, "manifest": None}
+    for manifest_name in (".prefix_lock.json", "prefix_lock.json"):
+        manifest_path = root_dir / manifest_name
+        if manifest_path.exists():
+            try:
+                with open(manifest_path, encoding="utf-8") as f:
+                    mdata = json.load(f)
+                    prefix_stats["locked"] = True
+                    prefix_stats["merkle_root"] = mdata.get("merkle_root")
+                    prefix_stats["file_count"] = len(mdata.get("files", {}))
+                    prefix_stats["manifest"] = manifest_name
+                    break
+            except Exception:
+                pass
 
     # 4. Cache advisor check
     cache_analysis = agy_cache_advisor.analyze_prefix(root_dir)
@@ -78,7 +96,7 @@ def collect_stats(root_dir: Path) -> dict[str, Any]:
         if lc.exists():
             try:
                 ledger_summary = agy_ledger.summarize_ledger(lc)
-                ledger_file_used = str(lc.relative_to(root_dir))
+                ledger_file_used = lc.relative_to(root_dir).as_posix()
                 break
             except Exception:
                 pass
@@ -104,24 +122,26 @@ def collect_stats(root_dir: Path) -> dict[str, Any]:
 
 
 def format_dashboard(stats: dict[str, Any]) -> str:
-    """Renders a clean ASCII dashboard from stats dictionary."""
-    lines = []
-    lines.append("=" * 66)
-    lines.append(f"  ANTIGRAVITY-CHEAPER WORKSPACE DASHBOARD (v{stats['version']})")
-    lines.append("=" * 66)
-    lines.append(f"  Workspace:        {stats['root']}")
-    lines.append(f"  Source Modules:   {stats['source_code']['total_files']} files detected (Python, JS, TS)")
+    """Render a clean ASCII dashboard from stats dictionary."""
+    lines = [
+        "=" * 66,
+        f"  ANTIGRAVITY-CHEAPER WORKSPACE DASHBOARD (v{stats['version']})",
+        "=" * 66,
+        f"  Workspace:        {stats['root']}",
+        f"  Source Modules:   {stats['source_code']['total_files']} files detected (Python, JS, TS, Go, Rust)",
+    ]
 
     # Memory
     mem = stats["memory"]
     lines.append("-" * 66)
     if mem["exists"]:
         kb = mem["size_bytes"] / 1024.0
-        topics_str = ", ".join(f"{k}: {v}" for k, v in mem["topics"].items()) if mem["topics"] else "none"
+        cats = mem.get("categories") or mem.get("topics") or {}
+        cats_str = ", ".join(f"{k}: {v}" for k, v in cats.items()) if cats else "none"
         lines.append(f"  SQLite Memory:    [ACTIVE] {mem['count']} records ({kb:.1f} KB in .local/memory.db)")
-        lines.append(f"                    Topics: {topics_str}")
+        lines.append(f"                    Categories: {cats_str}")
     else:
-        lines.append("  SQLite Memory:    [EMPTY] No records in .local/memory.db (run 'agy memory')")
+        lines.append("  SQLite Memory:    [EMPTY] No records in .local/memory.db (run 'agyc memory')")
 
     # Prefix Lock & Cache
     lock = stats["prefix_lock"]
@@ -141,12 +161,14 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     lines.append("-" * 66)
     if led["summary"]:
         s = led["summary"]
-        tot_tok = s.get("total_tokens", 0)
-        cache_hit = s.get("cache_hit_rate_pct", 0.0)
-        tot_cost = s.get("total_cost_usd", 0.0)
-        runs = s.get("total_runs", 0)
-        acc_runs = s.get("accepted_runs", 0)
-        cpao = s.get("cost_per_accepted_outcome", None)
+        overall = s.get("overall", s)
+        tot_tok = overall.get("overall_total_tokens", overall.get("total_tokens", 0))
+        raw_hit = overall.get("overall_cache_hit_rate", None)
+        cache_hit = raw_hit * 100.0 if raw_hit is not None else overall.get("cache_hit_rate_pct", 0.0)
+        tot_cost = overall.get("overall_cost_usd", overall.get("total_cost_usd", 0.0))
+        runs = overall.get("total_records", overall.get("total_runs", 0))
+        acc_runs = overall.get("accepted_records", overall.get("accepted_runs", 0))
+        cpao = overall.get("overall_cost_per_accepted_outcome", overall.get("cost_per_accepted_outcome", None))
         cpao_str = f"${cpao:.4f}" if cpao is not None else "N/A"
 
         lines.append(f"  Telemetry Ledger: {led['file']} ({runs} runs logged, {acc_runs} accepted)")
@@ -155,13 +177,13 @@ def format_dashboard(stats: dict[str, Any]) -> str:
         lines.append(f"    - Total Cost:   ${tot_cost:.4f}")
         lines.append(f"    - CPAO:         {cpao_str} per accepted outcome")
     else:
-        lines.append("  Telemetry Ledger: [NO DATA] Run benchmarks or 'agy ledger' to record telemetry")
+        lines.append("  Telemetry Ledger: [NO DATA] Run benchmarks or 'agyc ledger' to record telemetry")
 
     lines.append("=" * 66)
     lines.append("  Quick Actions:")
-    lines.append("    agy map --budget 1000   | Generate PageRank symbol map")
-    lines.append("    agy cache               | Analyze Gemini 90% cache eligibility")
-    lines.append("    agy setup               | Register FastMCP in Antigravity/Cursor")
+    lines.append("    agyc map --root . --budget 1000 | Generate PageRank symbol map")
+    lines.append("    agyc cache --root .             | Analyze Gemini cache eligibility")
+    lines.append("    agyc setup --mode uv            | Register MCP server with uv")
     lines.append("=" * 66)
     return "\n".join(lines)
 
@@ -169,7 +191,7 @@ def format_dashboard(stats: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Unified workspace and telemetry statistics dashboard.",
-        prog="agy stats",
+        prog="agyc stats",
     )
     parser.add_argument(
         "--root",
