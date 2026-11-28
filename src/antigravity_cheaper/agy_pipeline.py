@@ -222,6 +222,13 @@ class CognitivePipeline:
             return "RETRY_IMPLEMENTER", f"Feedback routed to Implementer: {feedback}"
 
         elif verdict == VERDICT_RETHINK:
+            if self.state.iteration >= self.state.max_iterations:
+                self.state.stage = "FAILED"
+                self.state.save(self.state_file)
+                return (
+                    "CIRCUIT_BREAKER",
+                    f"Max retry iterations ({self.state.max_iterations}) exceeded.",
+                )
             # Cycle back to Architect
             self.state.iteration += 1
             self.state.stage = STAGE_ARCHITECT
@@ -237,8 +244,8 @@ class CognitivePipeline:
         except (ImportError, ValueError):
             from agy_memory import MemoryEngine  # type: ignore
 
-        # Use root .local/memory.db or default
-        target_db = db_path or ".local/memory.db"
+        # Persist inside the task's workspace root rather than polluting caller CWD
+        target_db = Path(db_path) if db_path else (Path(self.state.workspace_root) / ".local" / "memory.db")
         engine = MemoryEngine(target_db)
         try:
             project_name = Path(self.state.workspace_root).name or "default"

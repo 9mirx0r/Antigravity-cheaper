@@ -1,47 +1,40 @@
 #!/usr/bin/env python3
-"""Unified CLI entrypoint for Antigravity-Cheaper (agy).
+"""Unified CLI entrypoint for Antigravity-Cheaper (agyc / agy-cheaper).
+
+Uses lazy per-command imports to minimize cold-start latency.
 
 Provides single-command access to all progressive disclosure tools:
-  agy map        - Generate budget-fitted Personalized PageRank symbol map
-  agy skeleton   - Extract AST skeleton with function/method bodies elided
-  agy symbols    - Extract symbol table from source file
-  agy pack       - Bounded context packing for logs, errors, and traces
-  agy expand     - Verified line range expansion validating SHA-256
-  agy memory     - Persistent zero-tax SQLite+FTS5 memory operations
-  agy pipeline   - Autonomous 3-stage cognitive pipeline & swarm decomposer
-  agy lock       - Build or verify Merkle prompt prefix cache
-  agy ledger     - Prompt-free telemetry recording and cost summaries
-  agy server     - Run FastMCP stdio symbol server
-  agy setup      - Auto-configure FastMCP symbol server in Antigravity/Cursor/Claude
-  agy cache      - Gemini 90% context caching eligibility advisor & prefix profiler
-  agy stats      - Unified workspace, memory, and telemetry dashboard
+  agyc map        - Generate budget-fitted Personalized PageRank symbol map
+  agyc skeleton   - Extract AST skeleton with function/method bodies elided
+  agyc symbols    - Extract symbol table from source file
+  agyc pack       - Bounded context packing for logs, errors, and traces
+  agyc expand     - Verified line range expansion validating SHA-256
+  agyc memory     - Persistent zero-tax SQLite+FTS5 memory operations
+  agyc pipeline   - Autonomous 3-stage cognitive pipeline & swarm decomposer
+  agyc lock       - Build or verify Merkle prompt prefix cache
+  agyc ledger     - Prompt-free telemetry recording and cost summaries
+  agyc server     - Run zero-dependency stdio MCP symbol server
+  agyc setup      - Auto-configure MCP symbol server in Antigravity/Cursor/Claude
+  agyc cache      - Gemini context caching eligibility advisor & prefix profiler
+  agyc stats      - Unified workspace, memory, and telemetry dashboard
+  agyc sanitize   - Filter command lines and strip ANSI / terminal noise
 """
 
 from __future__ import annotations
 
+import importlib
 import sys
 
-from . import (
-    __version__,
-    agy_ast,
-    agy_cache_advisor,
-    agy_capsule,
-    agy_handoff,
-    agy_ledger,
-    agy_mcp_server,
-    agy_memory,
-    agy_pack,
-    agy_pipeline,
-    agy_prefix_lock,
-    agy_repomap,
-    agy_setup,
-    agy_stats,
-    noise_sanitizer,
-)
+from . import __version__
 
 
-def print_help():
-    help_text = f"""Antigravity-Cheaper v{__version__} - Context Optimization Toolkit & FastMCP Symbol Server
+def _load(module_name: str):
+    """Lazily import a submodule to keep CLI startup fast and side-effect free."""
+    return importlib.import_module(f".{module_name}", package=__package__ or "antigravity_cheaper")
+
+
+def print_help() -> None:
+    help_text = f"""Antigravity-Cheaper v{__version__} - Context Optimization Toolkit & MCP Symbol Server
 
 Usage:
   agyc <command> [options]
@@ -49,14 +42,15 @@ Usage:
 
 Commands:
   QOL & Diagnostics:
-    setup      Auto-configure FastMCP symbol server in Antigravity/Cursor/Claude
-    cache      Check Gemini 90% context caching eligibility & prefix volume
+    setup      Auto-configure MCP symbol server in Antigravity/Cursor/Claude (supports --mode uv|tool|python)
+    cache      Check Gemini context caching eligibility & prefix volume
     stats      Show workspace health, indexed symbols, memory, and telemetry
 
   Architecture & Symbols:
     map        Generate budget-fitted Personalized PageRank symbol map
     skeleton   Extract AST skeleton with bodies elided (...)
     symbols    Extract symbol definitions and metadata from file
+    subgraph   Query symbol definitions and referencing files
     path       Find shortest directed causal path between two symbols
     causal     Trace callers and dependencies from error message / query
 
@@ -74,27 +68,38 @@ Commands:
     pipeline   Dual-model cognitive pipeline (Architect -> Implementer -> Critic)
 
   MCP Server:
-    server     Run FastMCP stdio symbol server (JSON-RPC 2.0)
+    server     Run stdio MCP symbol server (JSON-RPC 2.0, stdlib-only)
 
 General Options:
   -h, --help      Show this help message and exit
   -v, --version   Show version information and exit
 
 Examples:
-  agyc setup --dry-run
+  agyc setup --mode uv --dry-run
+  agyc setup --mode tool
   agyc cache --root .
   agyc stats
   agyc map --root . --budget 1200
   agyc skeleton --source src/antigravity_cheaper/cli.py
+  agyc pack --source failure.log --contains "AssertionError" --context 5
+  agyc lock build --root . --out .prefix_lock.json
+  agyc lock verify --manifest .prefix_lock.json
   agyc memory stats
   agyc server --test
 """
     print(help_text)
 
 
+def _split_subcommand(args: list[str], allowed: tuple[str, ...], default: str) -> tuple[str, list[str]]:
+    """Extract an optional leading subcommand without mangling downstream option values."""
+    if args and args[0] in allowed:
+        return args[0], args[1:]
+    return default, list(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     if argv is not None:
-        sys.argv = argv
+        sys.argv = list(argv)
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
         print_help()
         return 0
@@ -104,78 +109,75 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     cmd = sys.argv[1].lower()
+    rest = sys.argv[2:]
 
     if cmd in ("setup", "install-mcp"):
-        return agy_setup.main(sys.argv[2:])
+        return _load("agy_setup").main(rest)
 
-    elif cmd in ("cache", "cache-check", "advisor"):
-        return agy_cache_advisor.main(sys.argv[2:])
+    if cmd in ("cache", "cache-check", "advisor"):
+        return _load("agy_cache_advisor").main(rest)
 
-    elif cmd in ("stats", "dashboard", "status"):
-        return agy_stats.main(sys.argv[2:])
+    if cmd in ("stats", "dashboard", "status"):
+        return _load("agy_stats").main(rest)
 
-    elif cmd in ("map", "subgraph", "summary", "path", "causal"):
-        sys.argv = ["agy-repomap"] + sys.argv[1:]
-        res = agy_repomap.main()
+    if cmd in ("map", "subgraph", "summary", "path", "causal"):
+        sys.argv = ["agy-repomap", cmd] + rest
+        res = _load("agy_repomap").main()
         return res if isinstance(res, int) else 0
 
-    elif cmd in ("skeleton", "symbols"):
-        sys.argv = ["agy-ast"] + sys.argv[1:]
-        res = agy_ast.main()
+    if cmd in ("skeleton", "symbols"):
+        sys.argv = ["agy-ast", cmd] + rest
+        res = _load("agy_ast").main()
         return res if isinstance(res, int) else 0
 
-    elif cmd in ("pack", "expand"):
-        sys.argv = ["agy-pack"] + sys.argv[1:]
-        res = agy_pack.main()
+    if cmd in ("pack", "expand"):
+        sys.argv = ["agy-pack", cmd] + rest
+        res = _load("agy_pack").main()
         return res if isinstance(res, int) else 0
 
-    elif cmd in ("sanitize", "clean"):
-        return noise_sanitizer.main(sys.argv[2:])
+    if cmd in ("sanitize", "clean"):
+        return _load("noise_sanitizer").main(rest)
 
-    elif cmd == "capsule":
-        sys.argv = ["agy-capsule"] + sys.argv[2:]
-        res = agy_capsule.main()
+    if cmd == "capsule":
+        sys.argv = ["agy-capsule"] + rest
+        res = _load("agy_capsule").main()
         return res if isinstance(res, int) else 0
 
-    elif cmd in ("lock", "prefix"):
-        sub = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] in ("build", "verify") else "build"
-        remaining = [a for a in sys.argv[2:] if a != sub]
+    if cmd in ("lock", "prefix"):
+        sub, remaining = _split_subcommand(rest, ("build", "verify"), "build")
         sys.argv = ["agy-prefix-lock", sub] + remaining
-        res = agy_prefix_lock.main()
+        res = _load("agy_prefix_lock").main()
         return res if isinstance(res, int) else 0
 
-    elif cmd == "memory":
-        sys.argv = ["agy-memory"] + sys.argv[2:]
-        res = agy_memory.main()
+    if cmd == "memory":
+        sys.argv = ["agy-memory"] + rest
+        res = _load("agy_memory").main()
         return res if isinstance(res, int) else 0
 
-    elif cmd == "pipeline":
-        sys.argv = ["agy-pipeline"] + sys.argv[2:]
-        res = agy_pipeline.main()
+    if cmd == "pipeline":
+        sys.argv = ["agy-pipeline"] + rest
+        res = _load("agy_pipeline").main()
         return res if isinstance(res, int) else 0
 
-    elif cmd == "handoff":
-        sub = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] == "prepare" else "prepare"
-        remaining = [a for a in sys.argv[2:] if a != sub]
+    if cmd == "handoff":
+        sub, remaining = _split_subcommand(rest, ("prepare",), "prepare")
         sys.argv = ["agy-handoff", sub] + remaining
-        res = agy_handoff.main()
+        res = _load("agy_handoff").main()
         return res if isinstance(res, int) else 0
 
-    elif cmd == "ledger":
-        sub = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] in ("record", "summary") else "summary"
-        remaining = [a for a in sys.argv[2:] if a != sub]
+    if cmd == "ledger":
+        sub, remaining = _split_subcommand(rest, ("record", "summary"), "summary")
         sys.argv = ["agy-ledger", sub] + remaining
-        res = agy_ledger.main()
+        res = _load("agy_ledger").main()
         return res if isinstance(res, int) else 0
 
-    elif cmd == "server":
-        sys.argv = ["agy-mcp-server"] + sys.argv[2:]
-        res = agy_mcp_server.main()
+    if cmd == "server":
+        sys.argv = ["agy-mcp-server"] + rest
+        res = _load("agy_mcp_server").main()
         return res if isinstance(res, int) else 0
 
-    else:
-        print(f"Unknown command: '{cmd}'. Run 'agy --help' for available commands.", file=sys.stderr)
-        return 1
+    print(f"Unknown command: '{cmd}'. Run 'agyc --help' for available commands.", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
