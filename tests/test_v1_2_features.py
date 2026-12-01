@@ -182,11 +182,16 @@ class TestV12Features(unittest.TestCase):
         self.assertTrue((installed_plugin / "rules" / "AGENTS.md").is_file())
         self.assertTrue((installed_plugin / "skills" / "token-guard" / "SKILL.md").is_file())
 
-        # Installed plugin config must resolve local binary or sys.executable (never bare unpatched failure)
+        # Installed plugin config must resolve local binary or sys.executable and use unified telemetry (no PLUGIN_DATA split-brain)
         plugin_mcp = json.loads((installed_plugin / "mcp_config.json").read_text(encoding="utf-8"))
         cmd = plugin_mcp["mcpServers"]["agy-symbol-server"]["command"]
         self.assertTrue(Path(cmd).exists(), f"Expected resolved existing MCP binary, got: {cmd}")
-        self.assertEqual(plugin_mcp["mcpServers"]["agy-symbol-server"]["env"]["AGY_CHEAPER_DATA_DIR"], "${PLUGIN_DATA}")
+        self.assertNotIn("AGY_CHEAPER_DATA_DIR", plugin_mcp["mcpServers"]["agy-symbol-server"]["env"])
+
+        # Installed hooks.json must guard both run_command and read_file
+        plugin_hooks = json.loads((installed_plugin / "hooks.json").read_text(encoding="utf-8"))
+        matchers = {m["matcher"] for m in plugin_hooks["noise-sanitizer"]["PreToolUse"]}
+        self.assertEqual(matchers, {"run_command", "read_file"})
 
         # Duplicate legacy standalone entries removed while unrelated user configs stay intact
         standalone_mcp = json.loads((fake_cfg / "mcp_config.json").read_text(encoding="utf-8"))
@@ -206,6 +211,53 @@ class TestV12Features(unittest.TestCase):
         )
         self.assertEqual(rc_rm, 0)
         self.assertFalse(installed_plugin.exists())
+
+    def test_read_file_24_7_guard_and_unified_telemetry(self):
+        from antigravity_cheaper import noise_sanitizer
+
+        proj_dir = self.root / "DemoApp"
+        proj_dir.mkdir(parents=True, exist_ok=True)
+
+        big_py = proj_dir / "monolith.py"
+        big_py.write_text("\n".join(f"def fn_{i}(x: int) -> int:\n    return x + {i}" for i in range(200)) + "\n", encoding="utf-8")
+        small_py = proj_dir / "tiny.py"
+        small_py.write_text("x = 1\ny = 2\n", encoding="utf-8")
+        big_md = proj_dir / "README.md"
+        big_md.write_text("\n".join(f"line {i} documentation text" for i in range(320)) + "\n", encoding="utf-8")
+
+        # 1. Bounded read on big source file -> ALLOW
+        dec1, kind1, saved1 = noise_sanitizer.process_read_file(
+            {"Path": str(big_py), "StartLine": 1, "EndLine": 80}, str(proj_dir)
+        )
+        self.assertEqual(dec1["decision"], "allow")
+        self.assertEqual(kind1, "read_allow")
+        self.assertEqual(saved1, 0)
+
+        # 2. Small source file or markdown doc -> ALLOW
+        dec2, _, _ = noise_sanitizer.process_read_file({"Path": str(small_py)}, str(proj_dir))
+        self.assertEqual(dec2["decision"], "allow")
+        dec3, _, _ = noise_sanitizer.process_read_file({"Path": str(big_md)}, str(proj_dir))
+        self.assertEqual(dec3["decision"], "allow")
+
+        # 3. Unbounded full dump of >250-line source file -> DENY + positive token savings
+        dec4, kind4, saved4 = noise_sanitizer.process_read_file({"Path": str(big_py)}, str(proj_dir))
+        self.assertEqual(dec4["decision"], "deny")
+        self.assertIn("get_file_skeleton", dec4["reason"])
+        self.assertEqual(kind4, "read_guarded")
+        self.assertGreater(saved4, 500)
+
+        # 4. Recording guard events updates unified telemetry heartbeat & cross-project counters
+        agy_telemetry.record_guard_event("cmd_sanitized", project_name=str(proj_dir), tokens_saved=2500)
+        agy_telemetry.record_guard_event("read_guarded", project_name=str(proj_dir), tokens_saved=saved4)
+        summary = agy_telemetry.get_savings_summary()
+        self.assertEqual(summary["guard_status"], "ACTIVE")
+        self.assertEqual(summary["guard"]["events_total"], 2)
+        self.assertEqual(summary["guard"]["commands_sanitized"], 1)
+        self.assertEqual(summary["guard"]["large_reads_guarded"], 1)
+        self.assertEqual(summary["guard"]["last_project"], "DemoApp")
+        self.assertEqual(summary["guard"]["projects_seen"]["DemoApp"], 2)
+        self.assertEqual(summary["total_tokens_saved"], 2500 + saved4)
+        self.assertGreater(summary["estimated_usd_saved_pro"], 0)
 
     def test_doctor_runs_end_to_end_and_formats_report(self):
         repo_root = Path(__file__).resolve().parents[1]

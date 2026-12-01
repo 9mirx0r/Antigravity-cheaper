@@ -183,13 +183,33 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     else:
         lines.append("  Telemetry Ledger: [NO DATA] Run benchmarks or 'agyc ledger' to record telemetry")
 
-    # Live MCP Savings
+    # Live 24/7 Guard & MCP Savings
     mcp = stats.get("mcp_savings") or {}
+    guard = mcp.get("guard") or {}
     lines.append("-" * 66)
-    if mcp.get("calls_total", 0) > 0:
+    ev_total = int(guard.get("events_total", 0))
+    total_saved = int(mcp.get("total_tokens_saved", mcp.get("tokens_saved", 0)))
+    last_ago = mcp.get("last_activity_ago", "never")
+    last_proj = guard.get("last_project")
+    proj_suffix = f" in {last_proj}" if last_proj else ""
+    projects = guard.get("projects_seen") or {}
+
+    guard_badge = "[ACTIVE 24/7]" if (ev_total > 0 or mcp.get("calls_total", 0) > 0) else "[READY]"
+    lines.append(
+        f"  24/7 Token Guard: {guard_badge} Last seen: {last_ago}{proj_suffix} "
+        f"({len(projects)} project(s))"
+    )
+    if ev_total > 0:
         lines.append(
-            f"  Live MCP Savings: {mcp['calls_total']:,} calls | "
-            f"{mcp['tokens_saved']:,} tokens saved ({mcp.get('reduction_pct', 0.0):.1f}%)"
+            f"    - PreToolUse:   {guard.get('commands_checked', 0):,} cmds "
+            f"({guard.get('commands_sanitized', 0)} sanitized, {guard.get('dumps_blocked', 0)} blocked) | "
+            f"{guard.get('reads_checked', 0):,} reads ({guard.get('large_reads_guarded', 0)} guarded)"
+        )
+
+    if mcp.get("calls_total", 0) > 0 or total_saved > 0:
+        lines.append(
+            f"  Live MCP Savings: {mcp.get('calls_total', 0):,} calls | "
+            f"{total_saved:,} tokens saved ({mcp.get('reduction_pct', 0.0):.1f}% MCP)"
         )
         lines.append(
             f"    - Graph Cache:  {mcp.get('cache_hit_rate_pct', 0.0):.1f}% hit "

@@ -3,7 +3,7 @@
 Enforced while the **Token Guard & Symbol Server** plugin is active to preserve context window capacity, maximize Gemini Context Caching, and eliminate quadratic ($O(N^2)$) token growth.
 
 ## 1. Progressive Symbol Navigation
-- Never dump large source files (>150 lines) before locating target definitions.
+- Never dump large source files (>250 lines) without explicit `StartLine`/`EndLine` (enforced 24/7 by the `read_file` PreToolUse guard).
 - Inspect workspace architecture first via `get_repo_map` (budget-fitted Personalized PageRank) and `get_symbol_subgraph`.
 - Inspect interfaces with `get_file_skeleton` (Python, JS/TS, Go, Rust) and pull targeted snippets with `get_bounded_slice` or bounded `read_file` ranges.
 
