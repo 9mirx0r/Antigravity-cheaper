@@ -11,6 +11,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agy-sanitize",
+            "timeout": 15
+          }
+        ]
       }
     ]
   }

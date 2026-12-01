@@ -28,6 +28,28 @@ from typing import Any
 LARGE_FILE_BYTES_THRESHOLD = 2048  # ~2 KB
 LARGE_FILE_LINES_THRESHOLD = 40
 
+# Threshold for deterministic 24/7 read_file guard (unbounded reads without StartLine/EndLine)
+READ_FILE_LINES_THRESHOLD = 250
+READ_FILE_FAST_ALLOW_BYTES = 5_000
+
+READ_GUARD_EXTENSIONS = {
+    ".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".java", ".c", ".cpp", ".cc",
+    ".h", ".hpp", ".cs", ".rb", ".php", ".swift", ".kt", ".log", ".jsonl",
+}
+
+READ_GUARD_EXEMPT_PATH_PARTS = {
+    ".gemini", ".agents", "skills", "rules", "brain", "mcp",
+}
+
+# Conservative token savings estimates for rewritten shell commands
+EST_TOKENS_SAVED_TEST_RUNNER = 2_500
+EST_TOKENS_SAVED_GIT_LOG = 1_200
+
+try:
+    from . import agy_telemetry as _agy_telemetry
+except ImportError:
+    _agy_telemetry = None  # type: ignore[assignment]
+
 # ANSI escape sequence regex
 ANSI_ESCAPE_REGEX = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
@@ -264,6 +286,105 @@ def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
     return {"decision": "allow"}
 
 
+def process_read_file(tool_args: dict[str, Any], cwd: str) -> tuple[dict[str, Any], str, int]:
+    """Deterministic 24/7 PreToolUse guard for `read_file`.
+
+    Allows all bounded reads (StartLine/EndLine/ByteOffset), small files (<=250 lines),
+    docs/images/configs, and agent rules/skills. Blocks blind full dumps of large
+    source files (>250 lines) and directs the agent to `get_file_skeleton` or explicit ranges.
+    Returns (decision_dict, event_kind, estimated_tokens_saved).
+    """
+    if not isinstance(tool_args, dict):
+        return {"decision": "allow"}, "read_allow", 0
+
+    # 1. Already bounded -> allow immediately with zero friction
+    has_bounds = any(
+        tool_args.get(k) is not None
+        for k in ("StartLine", "EndLine", "ByteOffset", "start_line", "end_line", "byte_offset")
+    )
+    if has_bounds:
+        return {"decision": "allow"}, "read_allow", 0
+
+    raw_path = (
+        tool_args.get("Path")
+        or tool_args.get("path")
+        or tool_args.get("AbsolutePath")
+        or tool_args.get("file_path")
+        or ""
+    )
+    if not raw_path or not isinstance(raw_path, str):
+        return {"decision": "allow"}, "read_allow", 0
+
+    target = Path(raw_path)
+    if not target.is_absolute() and cwd:
+        target = Path(cwd) / target
+
+    # 2. Only guard existing code/log files outside agent metadata directories
+    ext = target.suffix.lower()
+    if ext not in READ_GUARD_EXTENSIONS:
+        return {"decision": "allow"}, "read_allow", 0
+
+    lower_parts = {p.lower() for p in target.parts}
+    if lower_parts & READ_GUARD_EXEMPT_PATH_PARTS:
+        return {"decision": "allow"}, "read_allow", 0
+
+    if not target.is_file():
+        return {"decision": "allow"}, "read_allow", 0
+
+    try:
+        size_bytes = target.stat().st_size
+        if size_bytes <= READ_FILE_FAST_ALLOW_BYTES:
+            return {"decision": "allow"}, "read_allow", 0
+        with open(target, encoding="utf-8", errors="replace") as f:
+            line_count = sum(1 for _ in f)
+    except OSError:
+        return {"decision": "allow"}, "read_allow", 0
+
+    if line_count <= READ_FILE_LINES_THRESHOLD:
+        return {"decision": "allow"}, "read_allow", 0
+
+    raw_tokens = max(1, size_bytes // 4)
+    est_saved = int(raw_tokens * 0.70)
+    return (
+        {
+            "decision": "deny",
+            "reason": (
+                f"Unbounded read_file blocked by 24/7 Token Guard: '{target.name}' has {line_count:,} lines "
+                f"(~{raw_tokens:,} tokens; limit: {READ_FILE_LINES_THRESHOLD} lines). "
+                f"Call 'get_file_skeleton' (antigravity-cheaper_agy-symbol-server) first to inspect signatures, "
+                f"or re-run 'read_file' with explicit StartLine and EndLine (e.g., StartLine=1, EndLine=150)."
+            ),
+        },
+        "read_guarded",
+        est_saved,
+    )
+
+
+def _classify_command_event(cmd_line: str, cwd: str, response: dict[str, Any]) -> tuple[str, int]:
+    """Classify a run_command hook decision for live 24/7 guard telemetry."""
+    decision = response.get("decision")
+    if decision == "deny":
+        cat_match = CAT_TYPE_REGEX.search(cmd_line.strip())
+        saved = 1_500
+        if cat_match:
+            raw_arg = cat_match.group(1).strip().strip("\"'")
+            for cand in (Path(cwd) / raw_arg if cwd else Path(raw_arg), Path(raw_arg)):
+                if cand.is_file():
+                    try:
+                        saved = max(250, cand.stat().st_size // 4)
+                    except OSError:
+                        pass
+                    break
+        return "cmd_blocked", saved
+
+    if "overwrite" in response:
+        if "test_output.log" in str(response["overwrite"].get("CommandLine", "")):
+            return "cmd_sanitized", EST_TOKENS_SAVED_TEST_RUNNER
+        return "cmd_sanitized", EST_TOKENS_SAVED_GIT_LOG
+
+    return "cmd_allow", 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # CLI mode (e.g. `agyc sanitize ...` or `agy-sanitize --cmd ...`)
     if argv is not None or (len(sys.argv) > 1 and sys.argv[1] not in ("-",)):
@@ -320,20 +441,29 @@ def main(argv: list[str] | None = None) -> int:
         tool_call = payload.get("toolCall", {})
         tool_name = tool_call.get("name", "")
         tool_args = tool_call.get("args", {})
+        conv_id = str(payload.get("conversationId") or "")
+        workspace_paths = payload.get("workspacePaths") or []
+        cwd = (
+            payload.get("cwd")
+            or (tool_args.get("Cwd") if isinstance(tool_args, dict) else "")
+            or (workspace_paths[0] if workspace_paths else "")
+            or os.getcwd()
+        )
+        project_root = (workspace_paths[0] if workspace_paths else "") or cwd
+        event_kind = ""
+        est_saved = 0
 
         if tool_name == "run_command":
-            cmd_line = tool_args.get("CommandLine", "")
-            # Antigravity 2.0 hook contract passes top-level camelCase `cwd` & `workspacePaths`
-            workspace_paths = payload.get("workspacePaths") or []
-            cwd = (
-                payload.get("cwd")
-                or tool_args.get("Cwd")
-                or (workspace_paths[0] if workspace_paths else "")
-                or os.getcwd()
-            )
+            cmd_line = tool_args.get("CommandLine", "") if isinstance(tool_args, dict) else ""
             response = process_command(cmd_line, cwd)
+            event_kind, est_saved = _classify_command_event(cmd_line, cwd, response)
+        elif tool_name in ("read_file", "view_file"):
+            response, event_kind, est_saved = process_read_file(tool_args, cwd)
         else:
             response = {"decision": "allow"}
+
+        if event_kind and _agy_telemetry is not None and conv_id != "doctor-selftest":
+            _agy_telemetry.record_guard_event(event_kind, project_name=project_root, tokens_saved=est_saved)
 
         json.dump(response, sys.stdout, indent=2, ensure_ascii=True)
         return 0

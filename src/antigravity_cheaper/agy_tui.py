@@ -262,17 +262,17 @@ def build_textual_app(root_dir: Path):
                 with TabPane("1. Overview", id="tab-overview"):
                     with Grid(classes="kpi-grid"):
                         with Vertical(classes="kpi-card-ok"):
-                            yield Label("TOKENS SAVED (LIVE MCP)", classes="kpi-title")
+                            yield Label("TOKENS SAVED (MCP + HOOK)", classes="kpi-title")
                             yield Static("0", id="kpi-saved", classes="kpi-value")
-                            yield Static("0.0% compression", id="kpi-saved-sub", classes="kpi-sub")
+                            yield Static("0.0% MCP | 0 hook tok", id="kpi-saved-sub", classes="kpi-sub")
                         with Vertical(classes="kpi-card"):
                             yield Label("EST. USD SAVED", classes="kpi-title")
                             yield Static("$0.0000 Pro", id="kpi-usd", classes="kpi-value-blue")
                             yield Static("Flash: $0.0000", id="kpi-usd-sub", classes="kpi-sub")
-                        with Vertical(classes="kpi-card"):
-                            yield Label("GEMINI PREFIX CACHE", classes="kpi-title")
-                            yield Static("0 tok", id="kpi-prefix", classes="kpi-value-blue")
-                            yield Static("Threshold: 2,048 tok", id="kpi-prefix-sub", classes="kpi-sub")
+                        with Vertical(classes="kpi-card-ok"):
+                            yield Label("24/7 GUARD HEARTBEAT", classes="kpi-title")
+                            yield Static("READY", id="kpi-prefix", classes="kpi-value")
+                            yield Static("Waiting for events", id="kpi-prefix-sub", classes="kpi-sub")
                         with Vertical(classes="kpi-card"):
                             yield Label("WORKSPACE HEALTH", classes="kpi-title")
                             yield Static("0 modules", id="kpi-modules", classes="kpi-value")
@@ -370,31 +370,49 @@ def build_textual_app(root_dir: Path):
         def refresh_overview(self) -> None:
             stats = agy_stats.collect_stats(self.workspace_root)
             mcp = stats.get("mcp_savings", {})
+            guard = mcp.get("guard") or {}
             cache = stats.get("cache", {})
             mem = stats.get("memory", {})
             lock = stats.get("prefix_lock", {})
             src = stats.get("source_code", {})
 
-            self.query_one("#kpi-saved", Static).update(f"{mcp.get('tokens_saved', 0):,} tok")
+            total_saved = int(mcp.get("total_tokens_saved", mcp.get("tokens_saved", 0)))
+            hook_saved = int(mcp.get("hook_tokens_saved", guard.get("hook_tokens_saved", 0)))
+            self.query_one("#kpi-saved", Static).update(f"{total_saved:,} tok")
             self.query_one("#kpi-saved-sub", Static).update(
-                f"{mcp.get('reduction_pct', 0.0):.1f}% saved | {mcp.get('calls_total', 0)} calls"
+                f"{mcp.get('reduction_pct', 0.0):.1f}% MCP | +{hook_saved:,} hook"
             )
             self.query_one("#kpi-usd", Static).update(f"${mcp.get('estimated_usd_saved_pro', 0.0):.4f} Pro")
             self.query_one("#kpi-usd-sub", Static).update(
                 f"Flash: ${mcp.get('estimated_usd_saved_flash', 0.0):.4f} | {mcp.get('cache_hit_rate_pct', 0.0):.0f}% hit"
             )
 
-            p_tok = cache.get("total_prefix_tokens", 0)
-            p_ok = "ELIGIBLE (90% off)" if cache.get("is_eligible") else "Below 2,048 tok"
-            self.query_one("#kpi-prefix", Static).update(f"{p_tok:,} tok")
-            self.query_one("#kpi-prefix-sub", Static).update(p_ok)
+            g_status = "ACTIVE 24/7" if mcp.get("guard_status") == "ACTIVE" else "READY"
+            last_ago = mcp.get("last_activity_ago", "never")
+            last_proj = guard.get("last_project") or ""
+            sub_hb = f"{last_ago} ({last_proj})" if last_proj else f"Last: {last_ago}"
+            self.query_one("#kpi-prefix", Static).update(g_status)
+            self.query_one("#kpi-prefix-sub", Static).update(sub_hb[:28])
 
             self.query_one("#kpi-modules", Static).update(f"{src.get('total_files', 0)} modules")
-            lock_txt = "LOCKED" if lock.get("locked") else "UNLOCKED"
-            self.query_one("#kpi-modules-sub", Static).update(f"Mem: {mem.get('count', 0)} | Lock: {lock_txt}")
+            p_tok = cache.get("total_prefix_tokens", 0)
+            lock_txt = "LOCK" if lock.get("locked") else f"Prefix {p_tok:,}t"
+            self.query_one("#kpi-modules-sub", Static).update(f"Mem: {mem.get('count', 0)} | {lock_txt}")
 
             table = self.query_one("#overview-table", DataTable)
             table.clear()
+            ev_total = int(guard.get("events_total", 0))
+            projs = guard.get("projects_seen") or {}
+            proj_str = ", ".join(f"{k}({v})" for k, v in sorted(projs.items(), key=lambda kv: kv[1], reverse=True)[:4])
+            table.add_row(
+                "24/7 PreToolUse Guard",
+                f"{ev_total:,} events",
+                (
+                    f"{guard.get('commands_checked', 0)} cmds, {guard.get('reads_checked', 0)} reads, "
+                    f"{guard.get('large_reads_guarded', 0) + guard.get('dumps_blocked', 0) + guard.get('commands_sanitized', 0)} saved"
+                    + (f" | {proj_str}" if proj_str else "")
+                ),
+            )
             by_tool = mcp.get("calls_by_tool") or {}
             if by_tool:
                 for tname, cnt in sorted(by_tool.items()):

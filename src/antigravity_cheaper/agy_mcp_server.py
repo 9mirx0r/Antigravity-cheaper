@@ -293,7 +293,13 @@ def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[
         text_out = graph.render_map(focus_files=focus, budget_tokens=budget)
         # Estimate baseline as reading ~25% of workspace code files (bounded conservatively)
         est_baseline_tokens = max(estimate_tokens(text_out), int((total_bytes * 0.25) / 3.7))
-        agy_telemetry.record_mcp_call("get_repo_map", est_baseline_tokens, estimate_tokens(text_out), cache_hit=cache_hit)
+        agy_telemetry.record_mcp_call(
+            "get_repo_map",
+            est_baseline_tokens,
+            estimate_tokens(text_out),
+            cache_hit=cache_hit,
+            project_name=str(graph.root_dir),
+        )
         return text_out, None
 
     if name == "get_symbol_subgraph":
@@ -312,7 +318,13 @@ def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[
                 except OSError:
                     pass
         est_baseline_tokens = max(estimate_tokens(text_out), int(ref_bytes / 3.7))
-        agy_telemetry.record_mcp_call("get_symbol_subgraph", est_baseline_tokens, estimate_tokens(text_out), cache_hit=cache_hit)
+        agy_telemetry.record_mcp_call(
+            "get_symbol_subgraph",
+            est_baseline_tokens,
+            estimate_tokens(text_out),
+            cache_hit=cache_hit,
+            project_name=str(graph.root_dir),
+        )
         return text_out, None
 
     if name == "get_file_skeleton":
@@ -334,7 +346,8 @@ def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[
             return f"Error: File '{file_path}' does not exist.", None
         raw_bytes = file_path.stat().st_size
         text_out = generate_skeleton(str(file_path), style=style)
-        agy_telemetry.record_mcp_call("get_file_skeleton", int(raw_bytes / 3.7), estimate_tokens(text_out))
+        proj = str(Path(root_raw).resolve()) if root_raw else str(file_path.parent)
+        agy_telemetry.record_mcp_call("get_file_skeleton", int(raw_bytes / 3.7), estimate_tokens(text_out), project_name=proj)
         return text_out, None
 
     if name == "get_bounded_slice":
@@ -353,7 +366,12 @@ def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[
             )
             text_out = packed.get("formatted_text", "")
             total_chars = int(packed.get("metadata", {}).get("total_chars", len(text_out)))
-            agy_telemetry.record_mcp_call("get_bounded_slice", int(total_chars / 3.7), estimate_tokens(text_out))
+            agy_telemetry.record_mcp_call(
+                "get_bounded_slice",
+                int(total_chars / 3.7),
+                estimate_tokens(text_out),
+                project_name=str(Path(root).resolve()),
+            )
             return text_out, None
         except Exception as e:
             return f"Error packing file: {e}", None

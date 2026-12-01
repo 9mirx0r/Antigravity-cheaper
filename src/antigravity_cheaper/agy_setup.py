@@ -274,7 +274,17 @@ def configure_hook_file(
                         "timeout": 15,
                     }
                 ],
-            }
+            },
+            {
+                "matcher": "read_file",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": cmd_str,
+                        "timeout": 15,
+                    }
+                ],
+            },
         ],
     }
     already = data.get(HOOK_NAME) == hook_entry
@@ -413,7 +423,10 @@ def _patch_installed_plugin_binaries(plugin_dest: Path) -> tuple[str, str]:
         entry = servers.setdefault(SERVER_NAME, {})
         env = entry.setdefault("env", {})
         env.setdefault("PYTHONUNBUFFERED", "1")
-        env.setdefault("AGY_CHEAPER_DATA_DIR", "${PLUGIN_DATA}")
+        # Remove legacy split-brain PLUGIN_DATA override so Plugin MCP, PreToolUse Hooks,
+        # `agyc ui`, and `agyc stats` all read and write the same unified telemetry store.
+        if env.get("AGY_CHEAPER_DATA_DIR") == "${PLUGIN_DATA}":
+            env.pop("AGY_CHEAPER_DATA_DIR", None)
         if mcp_bin:
             entry["command"] = mcp_bin
             entry.pop("args", None)

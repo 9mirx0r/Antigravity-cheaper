@@ -2,7 +2,8 @@
 
 Implements the SEP-1865 / `io.modelcontextprotocol/ui` JSON-RPC 2.0 `postMessage` bridge
 with zero external network/CDN dependencies (strict default-deny CSP compliant).
-Adapts automatically to Antigravity Light and Dark theme CSS variables.
+Adapts automatically to Antigravity Light and Dark theme CSS variables and surfaces
+real-time 24/7 cross-project PreToolUse Guard + MCP token-savings telemetry.
 """
 
 from __future__ import annotations
@@ -49,9 +50,9 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     gap: 10px;
     padding-bottom: 12px;
     border-bottom: 1px solid var(--border-primary);
-    margin-bottom: 14px;
+    margin-bottom: 12px;
   }}
-  .title {{ font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }}
+  .title {{ font-size: 16px; font-weight: 700; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
   .pill {{
     font-family: var(--font-mono);
     font-size: 11px;
@@ -77,11 +78,32 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
   }}
   button:hover {{ border-color: var(--accent-info); }}
   button:disabled {{ opacity: 0.5; cursor: default; }}
+  .heartbeat {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    font-size: 12px;
+  }}
+  .dot {{
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent-success);
+    margin-right: 6px;
+  }}
   .grid {{
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
     gap: 10px;
-    margin-bottom: 14px;
+    margin-bottom: 12px;
   }}
   .card {{
     background: var(--bg-secondary);
@@ -98,6 +120,7 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     border-radius: 10px;
     padding: 12px;
     margin-bottom: 12px;
+    overflow-x: auto;
   }}
   .section-title {{
     font-size: 12px;
@@ -111,6 +134,16 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
   th, td {{ text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border-primary); }}
   th {{ color: var(--text-secondary); font-weight: 600; }}
   .mono {{ font-family: var(--font-mono); }}
+  .chips {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }}
+  .chip {{
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-primary);
+    color: var(--text-primary);
+  }}
   .bar-track {{
     width: 100%;
     height: 8px;
@@ -128,18 +161,23 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     <div class="title">
       <span>Antigravity-Cheaper</span>
       <span class="pill">v{__version__}</span>
-      <span id="status-pill" class="pill ok">CONNECTED</span>
+      <span id="status-pill" class="pill ok">GUARD 24/7 ACTIVE</span>
     </div>
     <div class="actions">
       <button id="btn-refresh" type="button">Refresh Live</button>
     </div>
   </div>
 
+  <div class="heartbeat">
+    <div><span class="dot"></span><strong id="hb-status">24/7 Cross-Project Guard</strong> <span id="hb-detail" class="mono muted">Waiting for telemetry...</span></div>
+    <div id="hb-projects-count" class="mono muted">0 projects</div>
+  </div>
+
   <div class="grid">
     <div class="card">
-      <div class="card-label">Tokens Saved (Live)</div>
+      <div class="card-label">Total Tokens Saved</div>
       <div id="kpi-saved" class="card-value" style="color: var(--accent-success);">0</div>
-      <div id="kpi-reduction" class="card-sub">0.0% compression</div>
+      <div id="kpi-reduction" class="card-sub">MCP: 0 | Hook: 0</div>
     </div>
     <div class="card">
       <div class="card-label">Est. USD Saved</div>
@@ -147,15 +185,35 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
       <div id="kpi-usd-flash" class="card-sub">Flash: $0.0000 | Pro rate</div>
     </div>
     <div class="card">
+      <div class="card-label">24/7 Hook Guard</div>
+      <div id="kpi-guard-events" class="card-value" style="color: var(--accent-success);">0</div>
+      <div id="kpi-guard-sub" class="card-sub">0 cmds | 0 reads | 0 blocked</div>
+    </div>
+    <div class="card">
       <div class="card-label">MCP Calls &amp; Cache</div>
       <div id="kpi-calls" class="card-value">0</div>
       <div id="kpi-cache-hit" class="card-sub">Graph cache: 0.0% hit</div>
     </div>
-    <div class="card">
-      <div class="card-label">Gemini Prefix Cache</div>
-      <div id="kpi-prefix" class="card-value">0 tok</div>
-      <div id="kpi-prefix-status" class="card-sub">Threshold: 2,048 tok</div>
-    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">24/7 PreToolUse Guard Activity (All Projects)</div>
+    <table>
+      <thead><tr><th>Guard Channel</th><th>Checked</th><th>Intervened / Saved</th></tr></thead>
+      <tbody>
+        <tr>
+          <td class="mono">run_command (noise_sanitizer)</td>
+          <td id="g-cmds-checked" class="mono">0</td>
+          <td id="g-cmds-saved" class="mono">0 sanitized · 0 dumps blocked</td>
+        </tr>
+        <tr>
+          <td class="mono">read_file (&gt;250 lines guard)</td>
+          <td id="g-reads-checked" class="mono">0</td>
+          <td id="g-reads-saved" class="mono">0 large dumps prevented</td>
+        </tr>
+      </tbody>
+    </table>
+    <div id="projects-chips" class="chips"></div>
   </div>
 
   <div class="section">
@@ -169,7 +227,7 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
   </div>
 
   <div class="section">
-    <div class="section-title">Workspace Health</div>
+    <div class="section-title">Workspace Health &amp; Gemini Prefix Cache</div>
     <div id="workspace-summary" class="mono muted">Loading workspace stats...</div>
     <div class="bar-track"><div id="prefix-bar" class="bar-fill" style="width: 0%;"></div></div>
   </div>
@@ -212,52 +270,98 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     return Number(n || 0).toLocaleString();
   }}
 
+  function esc(s) {{
+    return String(s || "").replace(/[&<>"']/g, (c) => ({{ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }}[c]));
+  }}
+
   function renderData(sc) {{
     if (!sc) return;
     const mcp = sc.mcp_savings || {{}};
+    const guard = mcp.guard || {{}};
     const cache = sc.cache || {{}};
     const src = sc.source_code || {{}};
     const mem = sc.memory || {{}};
 
-    document.getElementById("kpi-saved").textContent = fmtNum(mcp.tokens_saved);
-    document.getElementById("kpi-reduction").textContent = (mcp.reduction_pct || 0).toFixed(1) + "% compression";
+    const totalSaved = Number(mcp.total_tokens_saved ?? mcp.tokens_saved ?? 0);
+    const mcpSaved = Number(mcp.mcp_tokens_saved ?? mcp.tokens_saved ?? 0);
+    const hookSaved = Number(mcp.hook_tokens_saved ?? guard.hook_tokens_saved ?? 0);
+
+    document.getElementById("kpi-saved").textContent = fmtNum(totalSaved);
+    document.getElementById("kpi-reduction").textContent =
+      "MCP: " + fmtNum(mcpSaved) + " (" + (mcp.reduction_pct || 0).toFixed(1) + "%) | Hook: " + fmtNum(hookSaved);
     document.getElementById("kpi-usd-pro").textContent = "$" + Number(mcp.estimated_usd_saved_pro || 0).toFixed(4);
     document.getElementById("kpi-usd-flash").textContent = "Flash: $" + Number(mcp.estimated_usd_saved_flash || 0).toFixed(4) + " | Pro rate";
+
+    const evTotal = Number(guard.events_total || 0);
+    const cmdsChecked = Number(guard.commands_checked || 0);
+    const cmdsSan = Number(guard.commands_sanitized || 0);
+    const dumpsBlk = Number(guard.dumps_blocked || 0);
+    const readsChecked = Number(guard.reads_checked || 0);
+    const readsGuarded = Number(guard.large_reads_guarded || 0);
+    const interventions = cmdsSan + dumpsBlk + readsGuarded;
+
+    document.getElementById("kpi-guard-events").textContent = fmtNum(evTotal);
+    document.getElementById("kpi-guard-sub").textContent =
+      fmtNum(cmdsChecked) + " cmds · " + fmtNum(readsChecked) + " reads · " + fmtNum(interventions) + " saved";
     document.getElementById("kpi-calls").textContent = fmtNum(mcp.calls_total);
     document.getElementById("kpi-cache-hit").textContent = "Graph cache: " + (mcp.cache_hit_rate_pct || 0).toFixed(1) + "% hit";
 
-    const pTok = Number(cache.total_prefix_tokens || 0);
-    document.getElementById("kpi-prefix").textContent = fmtNum(pTok) + " tok";
-    document.getElementById("kpi-prefix-status").textContent = cache.is_eligible
-      ? "ELIGIBLE (90% Gemini discount)"
-      : "Below 2,048 tok threshold";
-    const pct = Math.min(100, Math.round((pTok / 2048) * 100));
-    document.getElementById("prefix-bar").style.width = pct + "%";
-
+    const isActive = mcp.guard_status === "ACTIVE" || evTotal > 0 || Number(mcp.calls_total || 0) > 0;
     const pill = document.getElementById("status-pill");
-    pill.textContent = cache.is_eligible ? "OPTIMAL" : "WARMING";
-    pill.className = "pill " + (cache.is_eligible ? "ok" : "warn");
+    pill.textContent = isActive ? "GUARD 24/7 ACTIVE" : "GUARD READY";
+    pill.className = "pill " + (isActive ? "ok" : "");
+
+    const lastAgo = mcp.last_activity_ago || "never";
+    const lastProj = guard.last_project ? " in " + guard.last_project : "";
+    const lastKind = guard.last_event_kind ? " (" + guard.last_event_kind + ")" : "";
+    document.getElementById("hb-detail").textContent =
+      isActive ? ("· Last event: " + lastAgo + lastProj + lastKind) : "· Hook armed across all workspaces";
+
+    const projects = guard.projects_seen || {{}};
+    const projEntries = Object.entries(projects).sort((a, b) => b[1] - a[1]);
+    document.getElementById("hb-projects-count").textContent =
+      projEntries.length + " project" + (projEntries.length === 1 ? "" : "s") + " protected";
+
+    document.getElementById("g-cmds-checked").textContent = fmtNum(cmdsChecked);
+    document.getElementById("g-cmds-saved").textContent =
+      fmtNum(cmdsSan) + " sanitized · " + fmtNum(dumpsBlk) + " dumps blocked";
+    document.getElementById("g-reads-checked").textContent = fmtNum(readsChecked);
+    document.getElementById("g-reads-saved").textContent =
+      fmtNum(readsGuarded) + " large dumps prevented (+" + fmtNum(hookSaved) + " tok)";
+
+    const chips = document.getElementById("projects-chips");
+    if (projEntries.length === 0) {{
+      chips.innerHTML = '<span class="muted">Active across all workspaces automatically once any command or read runs.</span>';
+    }} else {{
+      chips.innerHTML = projEntries.slice(0, 10).map(([name, cnt]) =>
+        '<span class="chip">' + esc(name) + ': ' + fmtNum(cnt) + '</span>'
+      ).join("");
+    }}
 
     const tbody = document.getElementById("tools-body");
     const byTool = mcp.calls_by_tool || {{}};
     const entries = Object.entries(byTool);
     if (entries.length === 0) {{
-      tbody.innerHTML = '<tr><td colspan="3" class="muted">No MCP calls recorded yet in this environment.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="3" class="muted">No MCP symbol calls recorded yet.</td></tr>';
     }} else {{
       tbody.innerHTML = entries.map(([name, count]) =>
-        '<tr><td class="mono">' + name + '</td><td class="mono">' + fmtNum(count) + '</td><td class="mono muted">' + (sc.root || ".") + '</td></tr>'
+        '<tr><td class="mono">' + esc(name) + '</td><td class="mono">' + fmtNum(count) + '</td><td class="mono muted">' + esc(sc.root || ".") + '</td></tr>'
       ).join("");
     }}
 
+    const pTok = Number(cache.total_prefix_tokens || 0);
+    const pct = Math.min(100, Math.round((pTok / 2048) * 100));
+    document.getElementById("prefix-bar").style.width = pct + "%";
     document.getElementById("workspace-summary").textContent =
-      "Modules: " + fmtNum(src.total_files) + " (Py/JS/TS/Go/Rust) | SQLite Memories: " + fmtNum(mem.count) +
-      " | Prefix Lock: " + ((sc.prefix_lock && sc.prefix_lock.locked) ? "LOCKED" : "UNLOCKED");
+      "Modules: " + fmtNum(src.total_files) + " | Prefix Cache: " + fmtNum(pTok) + " / 2,048 tok (" +
+      (cache.is_eligible ? "ELIGIBLE 90% off" : "warming") + ") | Memories: " + fmtNum(mem.count) +
+      " | Lock: " + ((sc.prefix_lock && sc.prefix_lock.locked) ? "LOCKED" : "UNLOCKED");
 
     notifySize();
   }}
 
   function notifySize() {{
-    const h = Math.min(800, Math.max(240, document.documentElement.scrollHeight));
+    const h = Math.min(900, Math.max(280, document.documentElement.scrollHeight));
     postRpc({{ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: {{ height: h }} }});
   }}
 
