@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,11 @@ from typing import Any
 FLASH_INPUT_USD_PER_M = 0.15
 PRO_INPUT_USD_PER_M = 1.25
 MAX_PROJECTS_TRACKED = 25
+
+_TEMP_PROJECT_RE = re.compile(
+    r"^(?:tmp[a-z0-9_]{5,}|pytest-[a-z0-9_.-]+|agyc_doctor_probe_.*)$",
+    re.IGNORECASE,
+)
 
 
 def get_telemetry_path() -> Path:
@@ -40,7 +46,9 @@ def _empty_guard_state() -> dict[str, Any]:
         "commands_sanitized": 0,
         "dumps_blocked": 0,
         "reads_checked": 0,
+        "bounded_reads": 0,
         "large_reads_guarded": 0,
+        "hook_baseline_tokens": 0,
         "hook_tokens_saved": 0,
         "last_event_utc": None,
         "last_event_kind": None,
@@ -51,7 +59,7 @@ def _empty_guard_state() -> dict[str, Any]:
 
 def _empty_state() -> dict[str, Any]:
     return {
-        "version": 2,
+        "version": 3,
         "calls_total": 0,
         "calls_by_tool": {},
         "cache_hits": 0,
@@ -68,7 +76,7 @@ def _sanitize_project_name(project_name: str | None) -> str:
     if not project_name:
         return ""
     name = Path(project_name).name.strip()
-    if not name or name.lower() in {".", "..", "temp", "tmp"} or name.startswith("agyc_doctor_probe_"):
+    if not name or name.lower() in {".", "..", "temp", "tmp"} or _TEMP_PROJECT_RE.match(name):
         return ""
     return name[:64]
 
@@ -104,8 +112,15 @@ def load_telemetry(path: Path | None = None) -> dict[str, Any]:
         guard_merged = _empty_guard_state()
         if isinstance(data.get("guard"), dict):
             guard_merged.update(data["guard"])
-        if not isinstance(guard_merged.get("projects_seen"), dict):
+        raw_projects = guard_merged.get("projects_seen")
+        if isinstance(raw_projects, dict):
+            guard_merged["projects_seen"] = {
+                k: int(v) for k, v in raw_projects.items() if _sanitize_project_name(k)
+            }
+        else:
             guard_merged["projects_seen"] = {}
+        if not _sanitize_project_name(guard_merged.get("last_project")):
+            guard_merged["last_project"] = next(iter(guard_merged["projects_seen"]), None)
         merged["guard"] = guard_merged
         return merged
     except Exception:
@@ -145,7 +160,7 @@ def record_mcp_call(
     saved = max(0, b_tok - r_tok)
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    state["version"] = 2
+    state["version"] = 3
     state["calls_total"] = int(state.get("calls_total", 0)) + 1
     by_tool = state.setdefault("calls_by_tool", {})
     by_tool[tool_name] = int(by_tool.get(tool_name, 0)) + 1
@@ -173,17 +188,21 @@ def record_guard_event(
     event_kind: str,
     project_name: str | None = None,
     tokens_saved: int = 0,
+    baseline_tokens: int = 0,
     path: Path | None = None,
 ) -> dict[str, Any]:
     """Record a 24/7 PreToolUse Guard event (run_command or read_file) and live heartbeat.
 
-    event_kind: 'cmd_allow' | 'cmd_sanitized' | 'cmd_blocked' | 'read_allow' | 'read_guarded'
+    event_kind:
+      - 'cmd_allow' | 'cmd_sanitized' | 'cmd_blocked'
+      - 'read_allow' | 'read_bounded' | 'read_guarded'
     """
     state = load_telemetry(path)
     now_iso = datetime.now(timezone.utc).isoformat()
     saved = max(0, int(tokens_saved))
+    base = max(saved, int(baseline_tokens)) if saved > 0 else max(0, int(baseline_tokens))
 
-    state["version"] = 2
+    state["version"] = 3
     state["last_updated_utc"] = now_iso
 
     guard = state.setdefault("guard", _empty_guard_state())
@@ -191,6 +210,7 @@ def record_guard_event(
     guard["last_event_utc"] = now_iso
     guard["last_event_kind"] = event_kind
     guard["hook_tokens_saved"] = int(guard.get("hook_tokens_saved", 0)) + saved
+    guard["hook_baseline_tokens"] = int(guard.get("hook_baseline_tokens", 0)) + base
 
     if event_kind in ("cmd_allow", "cmd_sanitized", "cmd_blocked"):
         guard["commands_checked"] = int(guard.get("commands_checked", 0)) + 1
@@ -198,9 +218,11 @@ def record_guard_event(
             guard["commands_sanitized"] = int(guard.get("commands_sanitized", 0)) + 1
         elif event_kind == "cmd_blocked":
             guard["dumps_blocked"] = int(guard.get("dumps_blocked", 0)) + 1
-    elif event_kind in ("read_allow", "read_guarded"):
+    elif event_kind in ("read_allow", "read_bounded", "read_guarded"):
         guard["reads_checked"] = int(guard.get("reads_checked", 0)) + 1
-        if event_kind == "read_guarded":
+        if event_kind == "read_bounded":
+            guard["bounded_reads"] = int(guard.get("bounded_reads", 0)) + 1
+        elif event_kind == "read_guarded":
             guard["large_reads_guarded"] = int(guard.get("large_reads_guarded", 0)) + 1
 
     _bump_project(guard, project_name)
@@ -230,24 +252,29 @@ def format_relative_age(iso_ts: str | None) -> str:
         return "unknown"
 
 
-def reset_telemetry(path: Path | None = None) -> None:
-    target = path or get_telemetry_path()
-    if target.is_file():
-        target.unlink()
+def reset_telemetry(path: Path | None = None) -> dict[str, Any]:
+    """Reset all live telemetry counters cleanly to zero."""
+    fresh = _empty_state()
+    _save_telemetry(fresh, path)
+    return fresh
 
 
 def get_savings_summary(path: Path | None = None) -> dict[str, Any]:
     """Return enriched live MCP + 24/7 Guard savings metrics including estimated USD avoided."""
     state = load_telemetry(path)
-    base = int(state.get("baseline_tokens_avoided", 0))
+    mcp_base = int(state.get("baseline_tokens_avoided", 0))
     mcp_saved = int(state.get("tokens_saved", 0))
     hits = int(state.get("cache_hits", 0))
     misses = int(state.get("cache_misses", 0))
     guard = state.get("guard") or _empty_guard_state()
     hook_saved = int(guard.get("hook_tokens_saved", 0))
-    total_saved = mcp_saved + hook_saved
+    hook_base = max(hook_saved, int(guard.get("hook_baseline_tokens", 0)))
 
-    reduction_pct = round((mcp_saved / base) * 100.0, 1) if base > 0 else 0.0
+    total_saved = mcp_saved + hook_saved
+    total_base = mcp_base + hook_base
+
+    reduction_pct = round((mcp_saved / mcp_base) * 100.0, 1) if mcp_base > 0 else 0.0
+    overall_reduction_pct = round((total_saved / total_base) * 100.0, 1) if total_base > 0 else 0.0
     cache_total = hits + misses
     cache_hit_rate_pct = round((hits / cache_total) * 100.0, 1) if cache_total > 0 else 0.0
 
@@ -260,7 +287,9 @@ def get_savings_summary(path: Path | None = None) -> dict[str, Any]:
         "mcp_tokens_saved": mcp_saved,
         "hook_tokens_saved": hook_saved,
         "total_tokens_saved": total_saved,
+        "total_baseline_tokens": total_base,
         "reduction_pct": reduction_pct,
+        "overall_reduction_pct": overall_reduction_pct,
         "cache_hit_rate_pct": cache_hit_rate_pct,
         "estimated_usd_saved_flash": round((total_saved / 1_000_000.0) * FLASH_INPUT_USD_PER_M, 6),
         "estimated_usd_saved_pro": round((total_saved / 1_000_000.0) * PRO_INPUT_USD_PER_M, 6),

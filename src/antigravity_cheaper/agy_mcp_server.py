@@ -250,13 +250,17 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "open_token_dashboard",
-        "description": "Opens the live Antigravity-Cheaper token savings and workspace health dashboard.",
+        "description": "Opens the live Antigravity-Cheaper token savings and 24/7 protection dashboard.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "root_dir": {
                     "type": "string",
                     "description": "Optional workspace root directory (defaults to current directory).",
+                },
+                "reset_stats": {
+                    "type": "boolean",
+                    "description": "Optional: set true to reset saved telemetry counters to zero before returning fresh stats.",
                 },
             },
         },
@@ -377,6 +381,8 @@ def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[
             return f"Error packing file: {e}", None
 
     if name == "open_token_dashboard":
+        if arguments.get("reset_stats") is True:
+            agy_telemetry.reset_telemetry()
         root = Path(arguments.get("root_dir") or ".").resolve()
         stats = agy_stats.collect_stats(root)
         plain_text = agy_stats.format_dashboard(stats)
