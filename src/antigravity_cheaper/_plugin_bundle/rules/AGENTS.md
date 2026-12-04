@@ -5,7 +5,7 @@ Enforced while the **Token Guard & Symbol Server** plugin is active to preserve 
 ## 1. Progressive Symbol Navigation
 - Never dump large source files (>250 lines) without explicit `StartLine`/`EndLine` (enforced 24/7 by the `read_file` PreToolUse guard).
 - Inspect workspace architecture first via `get_repo_map` (budget-fitted Personalized PageRank) and `get_symbol_subgraph`.
-- Inspect interfaces with `get_file_skeleton` (Python, JS/TS, Go, Rust) and pull targeted snippets with `get_bounded_slice` or bounded `read_file` ranges.
+- Inspect interfaces with `get_file_skeleton` (Python, JS/TS, Go, Rust, C#) and pull targeted snippets with `get_bounded_slice` or bounded `read_file` ranges.
 
 ## 2. Shell Output Hygiene
 - Never dump large files via `cat`, `type`, or `Get-Content` inside `run_command`; use `read_file` with explicit `StartLine` and `EndLine`.

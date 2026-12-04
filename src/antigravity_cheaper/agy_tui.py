@@ -27,6 +27,7 @@ from . import (
     agy_repomap,
     agy_setup,
     agy_stats,
+    agy_telemetry,
     noise_sanitizer,
 )
 
@@ -262,25 +263,26 @@ def build_textual_app(root_dir: Path):
                 with TabPane("1. Overview", id="tab-overview"):
                     with Grid(classes="kpi-grid"):
                         with Vertical(classes="kpi-card-ok"):
-                            yield Label("TOKENS SAVED (MCP + HOOK)", classes="kpi-title")
-                            yield Static("0", id="kpi-saved", classes="kpi-value")
-                            yield Static("0.0% MCP | 0 hook tok", id="kpi-saved-sub", classes="kpi-sub")
+                            yield Label("TOKENS SAVED", classes="kpi-title")
+                            yield Static("0 tok", id="kpi-saved", classes="kpi-value")
+                            yield Static("0.0% fewer tokens sent", id="kpi-saved-sub", classes="kpi-sub")
                         with Vertical(classes="kpi-card"):
-                            yield Label("EST. USD SAVED", classes="kpi-title")
+                            yield Label("EST. QUOTA / COST SAVED", classes="kpi-title")
                             yield Static("$0.0000 Pro", id="kpi-usd", classes="kpi-value-blue")
                             yield Static("Flash: $0.0000", id="kpi-usd-sub", classes="kpi-sub")
                         with Vertical(classes="kpi-card-ok"):
-                            yield Label("24/7 GUARD HEARTBEAT", classes="kpi-title")
+                            yield Label("24/7 PROTECTION", classes="kpi-title")
                             yield Static("READY", id="kpi-prefix", classes="kpi-value")
-                            yield Static("Waiting for events", id="kpi-prefix-sub", classes="kpi-sub")
+                            yield Static("Waiting for activity", id="kpi-prefix-sub", classes="kpi-sub")
                         with Vertical(classes="kpi-card"):
-                            yield Label("WORKSPACE HEALTH", classes="kpi-title")
-                            yield Static("0 modules", id="kpi-modules", classes="kpi-value")
-                            yield Static("Memory: 0 | Lock: OFF", id="kpi-modules-sub", classes="kpi-sub")
+                            yield Label("ACTIONS PROTECTED", classes="kpi-title")
+                            yield Static("0 actions", id="kpi-modules", classes="kpi-value")
+                            yield Static("0 reads | 0 cmds", id="kpi-modules-sub", classes="kpi-sub")
 
                     with Horizontal(classes="toolbar"):
-                        yield Button("Refresh Metrics", id="btn-overview-refresh", variant="primary")
-                        yield Button("Run Antigravity Doctor ->", id="btn-go-doctor", variant="success")
+                        yield Button("Refresh", id="btn-overview-refresh", variant="primary")
+                        yield Button("Reset Stats", id="btn-overview-reset", variant="warning")
+                        yield Button("Run Doctor ->", id="btn-go-doctor", variant="success")
                         yield Static(f"  Workspace: {self.workspace_root}", classes="kpi-sub")
 
                     yield DataTable(id="overview-table")
@@ -346,7 +348,7 @@ def build_textual_app(root_dir: Path):
 
         def on_mount(self) -> None:
             ov_table = self.query_one("#overview-table", DataTable)
-            ov_table.add_columns("MCP Tool / Component", "Calls / Count", "Metric / Status")
+            ov_table.add_columns("Protection Layer", "Activity", "What It Does / Impact")
             ov_table.cursor_type = "row"
 
             doc_table = self.query_one("#doctor-table", DataTable)
@@ -372,63 +374,66 @@ def build_textual_app(root_dir: Path):
             mcp = stats.get("mcp_savings", {})
             guard = mcp.get("guard") or {}
             cache = stats.get("cache", {})
-            mem = stats.get("memory", {})
-            lock = stats.get("prefix_lock", {})
             src = stats.get("source_code", {})
 
             total_saved = int(mcp.get("total_tokens_saved", mcp.get("tokens_saved", 0)))
             hook_saved = int(mcp.get("hook_tokens_saved", guard.get("hook_tokens_saved", 0)))
+            mcp_saved = int(mcp.get("mcp_tokens_saved", mcp.get("tokens_saved", 0)))
+            overall_pct = float(mcp.get("overall_reduction_pct", mcp.get("reduction_pct", 0.0)))
+
             self.query_one("#kpi-saved", Static).update(f"{total_saved:,} tok")
             self.query_one("#kpi-saved-sub", Static).update(
-                f"{mcp.get('reduction_pct', 0.0):.1f}% MCP | +{hook_saved:,} hook"
+                f"{overall_pct:.1f}% fewer tokens sent" if total_saved > 0 else "Counts live automatically"
             )
             self.query_one("#kpi-usd", Static).update(f"${mcp.get('estimated_usd_saved_pro', 0.0):.4f} Pro")
             self.query_one("#kpi-usd-sub", Static).update(
-                f"Flash: ${mcp.get('estimated_usd_saved_flash', 0.0):.4f} | {mcp.get('cache_hit_rate_pct', 0.0):.0f}% hit"
+                f"Flash: ${mcp.get('estimated_usd_saved_flash', 0.0):.4f}"
             )
 
-            g_status = "ACTIVE 24/7" if mcp.get("guard_status") == "ACTIVE" else "READY"
+            ev_total = int(guard.get("events_total", 0))
+            mcp_calls = int(mcp.get("calls_total", 0))
+            total_actions = ev_total + mcp_calls
+            g_status = "PROTECTING 24/7" if total_actions > 0 else "READY"
             last_ago = mcp.get("last_activity_ago", "never")
             last_proj = guard.get("last_project") or ""
             sub_hb = f"{last_ago} ({last_proj})" if last_proj else f"Last: {last_ago}"
             self.query_one("#kpi-prefix", Static).update(g_status)
             self.query_one("#kpi-prefix-sub", Static).update(sub_hb[:28])
 
-            self.query_one("#kpi-modules", Static).update(f"{src.get('total_files', 0)} modules")
-            p_tok = cache.get("total_prefix_tokens", 0)
-            lock_txt = "LOCK" if lock.get("locked") else f"Prefix {p_tok:,}t"
-            self.query_one("#kpi-modules-sub", Static).update(f"Mem: {mem.get('count', 0)} | {lock_txt}")
+            self.query_one("#kpi-modules", Static).update(f"{total_actions:,} actions")
+            self.query_one("#kpi-modules-sub", Static).update(
+                f"{guard.get('reads_checked', 0)} reads | {guard.get('commands_checked', 0)} cmds"
+            )
 
             table = self.query_one("#overview-table", DataTable)
             table.clear()
-            ev_total = int(guard.get("events_total", 0))
             projs = guard.get("projects_seen") or {}
-            proj_str = ", ".join(f"{k}({v})" for k, v in sorted(projs.items(), key=lambda kv: kv[1], reverse=True)[:4])
-            table.add_row(
-                "24/7 PreToolUse Guard",
-                f"{ev_total:,} events",
-                (
-                    f"{guard.get('commands_checked', 0)} cmds, {guard.get('reads_checked', 0)} reads, "
-                    f"{guard.get('large_reads_guarded', 0) + guard.get('dumps_blocked', 0) + guard.get('commands_sanitized', 0)} saved"
-                    + (f" | {proj_str}" if proj_str else "")
-                ),
-            )
-            by_tool = mcp.get("calls_by_tool") or {}
-            if by_tool:
-                for tname, cnt in sorted(by_tool.items()):
-                    table.add_row(tname, f"{cnt:,}", "Active via agy-symbol-server")
-            else:
-                table.add_row("agy-symbol-server", "0 calls yet", "Use MCP tools in Antigravity or Lab tab")
+            proj_str = ", ".join(f"{k} ({v})" for k, v in sorted(projs.items(), key=lambda kv: kv[1], reverse=True)[:5])
 
             table.add_row(
-                "RepoMap Graph Cache",
-                f"{mcp.get('cache_hits', 0)} hits / {mcp.get('cache_misses', 0)} miss",
-                f"{mcp.get('cache_hit_rate_pct', 0.0):.1f}% warm hit rate",
+                "Smart Partial File Reads",
+                f"{guard.get('bounded_reads', 0):,} sliced · {guard.get('large_reads_guarded', 0)} blocked",
+                f"{hook_saved:,} tok saved — reads exact lines instead of whole files",
             )
             table.add_row(
-                "SQLite FTS5 Memory",
-                f"{mem.get('count', 0)} records",
-                "Active (.local/memory.db)" if mem.get("exists") else "Empty",
+                "Clean Commands & Logs",
+                f"{guard.get('commands_checked', 0):,} checked · {guard.get('commands_sanitized', 0) + guard.get('dumps_blocked', 0)} cleaned",
+                "Blocks raw file dumps & trims noisy test logs",
+            )
+            table.add_row(
+                "Fast Code Maps & Skeletons",
+                f"{mcp_calls:,} lookups ({mcp.get('cache_hit_rate_pct', 0.0):.0f}% cached)",
+                f"{mcp_saved:,} tok saved — maps architecture without full bodies",
+            )
+            table.add_row(
+                "Projects Protected (24/7)",
+                f"{len(projs)} project(s)",
+                proj_str if proj_str else "Automatic across all workspaces on next read/command",
+            )
+            table.add_row(
+                "Workspace Code Index",
+                f"{src.get('total_files', 0):,} modules",
+                f"Py/JS/TS/Go/Rust/C# | Static prefix: {cache.get('total_prefix_tokens', 0):,} tok",
             )
 
             led = stats.get("ledger", {})
@@ -570,6 +575,9 @@ def build_textual_app(root_dir: Path):
         def on_button_pressed(self, event: Button.Pressed) -> None:
             bid = event.button.id
             if bid == "btn-overview-refresh":
+                self.refresh_overview()
+            elif bid == "btn-overview-reset":
+                agy_telemetry.reset_telemetry()
                 self.refresh_overview()
             elif bid == "btn-go-doctor":
                 self.action_trigger_doctor()

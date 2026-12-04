@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "antigravity-cheaper"
-version = "1.3.0"
+version = "1.4.0"
 description = "Zero-dependency context optimization toolkit, stdio MCP symbol server, MCP App & Antigravity plugin"
 readme = "README.md"
 authors = [{ name = "9mirx0r", email = "300786992+9mirx0r@users.noreply.github.com" }]

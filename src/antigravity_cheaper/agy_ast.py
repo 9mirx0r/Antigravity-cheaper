@@ -74,7 +74,17 @@ _RUST_SYM_ENUM = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+([\w$]+)(?:\s*
 _RUST_SYM_TRAIT = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+([\w$]+)(?:\s*<[^>]+>)?")
 _RUST_SYM_IMPL = re.compile(r"^\s*impl(?:\s*<[^>]+>)?\s+([\w$<>:, \t]+?)(?:\s+for\s+([\w$<>:, \t]+))?\s*\{")
 
-_CONTROL_KEYWORDS = ("if", "for", "while", "switch", "catch", "return", "throw", "else")
+_CS_NAMESPACE_PAT = re.compile(r"^\s*namespace\s+[\w.]+")
+_CS_TYPE_PAT = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|abstract|sealed|partial|readonly|ref|file|new)\s+)*"
+    r"(?:class|struct|interface|record(?:\s+(?:class|struct))?|enum)\s+([\w]+)"
+)
+_CS_METHOD_START = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|extern|unsafe|new|partial)\s+)+"
+    r"(?:[\w<>?\[\],.\s]+?\s+)?([\w]+)(?:\s*<[^>]+>)?\s*\("
+)
+
+_CONTROL_KEYWORDS = ("if", "for", "foreach", "while", "switch", "catch", "return", "throw", "else", "using", "lock")
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +317,11 @@ def is_go_file(path: str | Path) -> bool:
 def is_rust_file(path: str | Path) -> bool:
     """Check if file is a Rust source file."""
     return Path(path).suffix.lower() == ".rs"
+
+
+def is_csharp_file(path: str | Path) -> bool:
+    """Check if file is a C# source file."""
+    return Path(path).suffix.lower() == ".cs"
 
 
 def _consume_rust_char_literal(line: str, idx: int) -> int | None:
@@ -922,6 +937,82 @@ def rust_symbols(code: str) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# C# Support
+# ---------------------------------------------------------------------------
+
+
+def csharp_skeleton(code: str) -> str:
+    """Generate skeleton for C# (.cs) source code (handles Allman & K&R braces)."""
+    lines = code.splitlines()
+    output_lines: list[str] = []
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+
+        if not stripped:
+            output_lines.append(line)
+            i += 1
+            continue
+
+        # Preserve using directives, XML doc comments, attributes, namespace & type declarations
+        if (
+            stripped.startswith("using ")
+            or stripped.startswith("///")
+            or stripped.startswith("//")
+            or stripped.startswith("[")
+            or _CS_NAMESPACE_PAT.match(line)
+            or _CS_TYPE_PAT.match(line)
+        ):
+            output_lines.append(line)
+            i += 1
+            continue
+
+        # Method / constructor declaration (elide brace-delimited body)
+        if _CS_METHOD_START.match(line) and not any(
+            stripped.startswith(f"{kw} ") or stripped.startswith(f"{kw}(") for kw in _CONTROL_KEYWORDS
+        ):
+            if stripped.endswith(";") or "=>" in stripped:
+                output_lines.append(line)
+                i += 1
+                continue
+            collected = _collect_signature_until_brace(lines, i, lang="js")
+            if collected is not None:
+                sig, brace_line = collected
+                output_lines.append(f"{sig} {{ ... }}")
+                i = skip_code_block(lines, brace_line, lang="js") + 1
+                continue
+
+        # Keep structural braces, fields, properties, and enum members
+        if stripped in ("{", "}") or stripped.endswith(";") or "{ get;" in stripped or "{ set;" in stripped:
+            output_lines.append(line)
+        i += 1
+
+    return "\n".join(output_lines)
+
+
+def csharp_symbols(code: str) -> list[dict[str, Any]]:
+    """Extract classes, structs, interfaces, records, enums, and methods from C#."""
+    symbols: list[dict[str, Any]] = []
+    for idx, line in enumerate(code.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        m_type = _CS_TYPE_PAT.match(line)
+        if m_type:
+            symbols.append({"name": m_type.group(1), "kind": "class", "line": idx, "signature": stripped[:120]})
+            continue
+        m_meth = _CS_METHOD_START.match(line)
+        if m_meth and not any(
+            stripped.startswith(f"{kw} ") or stripped.startswith(f"{kw}(") for kw in _CONTROL_KEYWORDS
+        ):
+            symbols.append({"name": m_meth.group(1), "kind": "method", "line": idx, "signature": stripped[:120]})
+    return symbols
+
+
+# ---------------------------------------------------------------------------
 # Dispatcher & CLI
 # ---------------------------------------------------------------------------
 
@@ -932,13 +1023,15 @@ def generate_skeleton(source_path: str | Path, style: str = "ellipsis") -> str:
     if not path.exists():
         raise FileNotFoundError(f"Source file not found: {source_path}")
 
-    code = path.read_text(encoding="utf-8")
+    code = path.read_text(encoding="utf-8-sig", errors="replace")
     if is_js_ts_file(path):
         return js_ts_skeleton(code)
     if is_go_file(path):
         return go_skeleton(code)
     if is_rust_file(path):
         return rust_skeleton(code)
+    if is_csharp_file(path):
+        return csharp_skeleton(code)
     return python_skeleton(code, style=style)
 
 
@@ -948,13 +1041,15 @@ def extract_symbols(source_path: str | Path) -> list[dict[str, Any]]:
     if not path.exists():
         raise FileNotFoundError(f"Source file not found: {source_path}")
 
-    code = path.read_text(encoding="utf-8")
+    code = path.read_text(encoding="utf-8-sig", errors="replace")
     if is_js_ts_file(path):
         return js_ts_symbols(code)
     if is_go_file(path):
         return go_symbols(code)
     if is_rust_file(path):
         return rust_symbols(code)
+    if is_csharp_file(path):
+        return csharp_symbols(code)
     return python_symbols(code)
 
 

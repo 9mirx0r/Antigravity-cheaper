@@ -34,7 +34,14 @@ READ_FILE_FAST_ALLOW_BYTES = 5_000
 
 READ_GUARD_EXTENSIONS = {
     ".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".java", ".c", ".cpp", ".cc",
-    ".h", ".hpp", ".cs", ".rb", ".php", ".swift", ".kt", ".log", ".jsonl",
+    ".h", ".hpp", ".cs", ".rb", ".php", ".swift", ".kt", ".xml", ".log", ".jsonl",
+}
+
+BINARY_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svg",
+    ".pdf", ".zip", ".gz", ".tar", ".7z", ".whl", ".exe", ".dll", ".so",
+    ".dylib", ".mp3", ".mp4", ".wav", ".ogg", ".ttf", ".otf", ".woff", ".woff2",
+    ".db", ".sqlite", ".sqlite3", ".pyc", ".pyd", ".class", ".o", ".obj",
 }
 
 READ_GUARD_EXEMPT_PATH_PARTS = {
@@ -286,23 +293,56 @@ def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
     return {"decision": "allow"}
 
 
+def _parse_optional_int(val: Any) -> int | None:
+    if val is None or val == "":
+        return None
+    try:
+        return int(str(val).strip().strip("\"'"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _measure_bounded_read_savings(target: Path, start_line: int | None, end_line: int | None) -> tuple[int, int]:
+    """Measure real tokens avoided when a bounded read slices a larger text file.
+
+    Returns (tokens_saved, full_file_tokens).
+    """
+    if target.suffix.lower() in BINARY_EXTENSIONS or not target.is_file():
+        return 0, 0
+    try:
+        size_bytes = target.stat().st_size
+        if size_bytes < 400:
+            return 0, 0
+        with open(target, encoding="utf-8", errors="replace") as f:
+            total_lines = sum(1 for _ in f)
+    except OSError:
+        return 0, 0
+
+    if total_lines <= 20:
+        return 0, 0
+
+    start_i = max(1, start_line if start_line is not None else 1)
+    end_i = min(total_lines, end_line if end_line is not None else total_lines)
+    read_lines = max(1, end_i - start_i + 1)
+    if read_lines >= total_lines:
+        return 0, 0
+
+    full_tokens = max(1, size_bytes // 4)
+    read_tokens = int(full_tokens * (read_lines / total_lines))
+    return max(0, full_tokens - read_tokens), full_tokens
+
+
 def process_read_file(tool_args: dict[str, Any], cwd: str) -> tuple[dict[str, Any], str, int]:
     """Deterministic 24/7 PreToolUse guard for `read_file`.
 
-    Allows all bounded reads (StartLine/EndLine/ByteOffset), small files (<=250 lines),
-    docs/images/configs, and agent rules/skills. Blocks blind full dumps of large
-    source files (>250 lines) and directs the agent to `get_file_skeleton` or explicit ranges.
+    - Bounded reads (StartLine/EndLine): ALWAYS allowed immediately, and real tokens
+      avoided vs. reading the full file are credited live to telemetry (`read_bounded`).
+    - Small files (<=250 lines), docs/images/configs, and agent rules/skills: allowed.
+    - Blind full dumps of large code/XML/log files (>250 lines without StartLine/EndLine):
+      blocked with a concise redirect to `get_file_skeleton` or bounded `read_file`.
     Returns (decision_dict, event_kind, estimated_tokens_saved).
     """
     if not isinstance(tool_args, dict):
-        return {"decision": "allow"}, "read_allow", 0
-
-    # 1. Already bounded -> allow immediately with zero friction
-    has_bounds = any(
-        tool_args.get(k) is not None
-        for k in ("StartLine", "EndLine", "ByteOffset", "start_line", "end_line", "byte_offset")
-    )
-    if has_bounds:
         return {"decision": "allow"}, "read_allow", 0
 
     raw_path = (
@@ -312,14 +352,26 @@ def process_read_file(tool_args: dict[str, Any], cwd: str) -> tuple[dict[str, An
         or tool_args.get("file_path")
         or ""
     )
-    if not raw_path or not isinstance(raw_path, str):
-        return {"decision": "allow"}, "read_allow", 0
-
-    target = Path(raw_path)
-    if not target.is_absolute() and cwd:
+    target = Path(str(raw_path).strip().strip("\"'")) if raw_path else None
+    if target is not None and not target.is_absolute() and cwd:
         target = Path(cwd) / target
 
-    # 2. Only guard existing code/log files outside agent metadata directories
+    start_line = _parse_optional_int(tool_args.get("StartLine") if tool_args.get("StartLine") is not None else tool_args.get("start_line"))
+    end_line = _parse_optional_int(tool_args.get("EndLine") if tool_args.get("EndLine") is not None else tool_args.get("end_line"))
+    byte_offset = _parse_optional_int(tool_args.get("ByteOffset") if tool_args.get("ByteOffset") is not None else tool_args.get("byte_offset"))
+
+    # 1. Already bounded -> allow immediately & credit real tokens avoided vs full file
+    if start_line is not None or end_line is not None or byte_offset is not None:
+        if target is not None and (start_line is not None or end_line is not None):
+            saved_tok, _ = _measure_bounded_read_savings(target, start_line, end_line)
+            if saved_tok > 0:
+                return {"decision": "allow"}, "read_bounded", saved_tok
+        return {"decision": "allow"}, "read_allow", 0
+
+    if target is None:
+        return {"decision": "allow"}, "read_allow", 0
+
+    # 2. Only guard existing code/XML/log files outside agent metadata directories
     ext = target.suffix.lower()
     if ext not in READ_GUARD_EXTENSIONS:
         return {"decision": "allow"}, "read_allow", 0
@@ -452,18 +504,39 @@ def main(argv: list[str] | None = None) -> int:
         project_root = (workspace_paths[0] if workspace_paths else "") or cwd
         event_kind = ""
         est_saved = 0
+        est_baseline = 0
 
         if tool_name == "run_command":
             cmd_line = tool_args.get("CommandLine", "") if isinstance(tool_args, dict) else ""
             response = process_command(cmd_line, cwd)
             event_kind, est_saved = _classify_command_event(cmd_line, cwd, response)
+            if event_kind == "cmd_blocked":
+                est_baseline = est_saved
+            elif event_kind == "cmd_sanitized":
+                est_baseline = int(est_saved * 1.25)
         elif tool_name in ("read_file", "view_file"):
             response, event_kind, est_saved = process_read_file(tool_args, cwd)
+            if est_saved > 0 and isinstance(tool_args, dict):
+                raw_p = tool_args.get("Path") or tool_args.get("path") or tool_args.get("AbsolutePath") or ""
+                if raw_p:
+                    tp = Path(str(raw_p).strip().strip("\"'"))
+                    if not tp.is_absolute() and cwd:
+                        tp = Path(cwd) / tp
+                    if tp.is_file():
+                        try:
+                            est_baseline = max(est_saved, tp.stat().st_size // 4)
+                        except OSError:
+                            est_baseline = est_saved
         else:
             response = {"decision": "allow"}
 
         if event_kind and _agy_telemetry is not None and conv_id != "doctor-selftest":
-            _agy_telemetry.record_guard_event(event_kind, project_name=project_root, tokens_saved=est_saved)
+            _agy_telemetry.record_guard_event(
+                event_kind,
+                project_name=project_root,
+                tokens_saved=est_saved,
+                baseline_tokens=est_baseline,
+            )
 
         json.dump(response, sys.stdout, indent=2, ensure_ascii=True)
         return 0

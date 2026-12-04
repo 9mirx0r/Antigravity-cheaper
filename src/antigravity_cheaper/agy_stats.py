@@ -18,7 +18,7 @@ from typing import Any
 from . import __version__, agy_cache_advisor, agy_ledger, agy_telemetry
 from .agy_repomap import DEFAULT_IGNORES
 
-SOURCE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs"}
+SOURCE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".cs"}
 
 
 def _count_source_files(root_dir: Path) -> int:
@@ -132,7 +132,7 @@ def format_dashboard(stats: dict[str, Any]) -> str:
         f"  ANTIGRAVITY-CHEAPER WORKSPACE DASHBOARD (v{stats['version']})",
         "=" * 66,
         f"  Workspace:        {stats['root']}",
-        f"  Source Modules:   {stats['source_code']['total_files']} files detected (Python, JS, TS, Go, Rust)",
+        f"  Source Modules:   {stats['source_code']['total_files']} files detected (Python, JS/TS, Go, Rust, C#)",
     ]
 
     # Memory
@@ -189,44 +189,44 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     lines.append("-" * 66)
     ev_total = int(guard.get("events_total", 0))
     total_saved = int(mcp.get("total_tokens_saved", mcp.get("tokens_saved", 0)))
+    overall_pct = float(mcp.get("overall_reduction_pct", mcp.get("reduction_pct", 0.0)))
     last_ago = mcp.get("last_activity_ago", "never")
     last_proj = guard.get("last_project")
     proj_suffix = f" in {last_proj}" if last_proj else ""
     projects = guard.get("projects_seen") or {}
 
-    guard_badge = "[ACTIVE 24/7]" if (ev_total > 0 or mcp.get("calls_total", 0) > 0) else "[READY]"
+    guard_badge = "[PROTECTING 24/7]" if (ev_total > 0 or mcp.get("calls_total", 0) > 0) else "[READY]"
     lines.append(
-        f"  24/7 Token Guard: {guard_badge} Last seen: {last_ago}{proj_suffix} "
+        f"  24/7 Token Guard: {guard_badge} Last activity: {last_ago}{proj_suffix} "
         f"({len(projects)} project(s))"
     )
     if ev_total > 0:
         lines.append(
-            f"    - PreToolUse:   {guard.get('commands_checked', 0):,} cmds "
-            f"({guard.get('commands_sanitized', 0)} sanitized, {guard.get('dumps_blocked', 0)} blocked) | "
-            f"{guard.get('reads_checked', 0):,} reads ({guard.get('large_reads_guarded', 0)} guarded)"
+            f"    - File Reads:   {guard.get('reads_checked', 0):,} checked | "
+            f"{guard.get('bounded_reads', 0):,} sliced | {guard.get('large_reads_guarded', 0)} blind dumps blocked"
+        )
+        lines.append(
+            f"    - Commands:     {guard.get('commands_checked', 0):,} checked | "
+            f"{guard.get('commands_sanitized', 0)} trimmed | {guard.get('dumps_blocked', 0)} dumps blocked"
         )
 
     if mcp.get("calls_total", 0) > 0 or total_saved > 0:
         lines.append(
-            f"  Live MCP Savings: {mcp.get('calls_total', 0):,} calls | "
-            f"{total_saved:,} tokens saved ({mcp.get('reduction_pct', 0.0):.1f}% MCP)"
+            f"  Live MCP Savings: {total_saved:,} tokens saved ({overall_pct:.1f}% reduction) | "
+            f"{mcp.get('calls_total', 0):,} code-map lookups"
         )
         lines.append(
-            f"    - Graph Cache:  {mcp.get('cache_hit_rate_pct', 0.0):.1f}% hit "
-            f"({mcp.get('cache_hits', 0)} hits / {mcp.get('cache_misses', 0)} misses)"
-        )
-        lines.append(
-            f"    - Est. Saved:   ${mcp.get('estimated_usd_saved_flash', 0.0):.4f} (Flash) | "
-            f"${mcp.get('estimated_usd_saved_pro', 0.0):.4f} (Pro)"
+            f"    - Est. Saved:   ${mcp.get('estimated_usd_saved_pro', 0.0):.4f} (Pro) | "
+            f"${mcp.get('estimated_usd_saved_flash', 0.0):.4f} (Flash)"
         )
     else:
-        lines.append("  Live MCP Savings: [NO CALLS YET] Connect agy-symbol-server in Antigravity")
+        lines.append("  Live MCP Savings: [READY] Counts live automatically on your next file read or command")
 
     lines.append("=" * 66)
     lines.append("  Quick Actions:")
-    lines.append("    agyc ui                         | Launch TUI Pro dashboard & setup wizard")
+    lines.append("    agyc ui                         | Launch interactive dashboard & setup wizard")
+    lines.append("    agyc stats --reset              | Reset saved token counters cleanly to zero")
     lines.append("    agyc doctor                     | Verify 100% live Antigravity readiness")
-    lines.append("    agyc setup --all --mode auto    | Configure MCP, Hook, Rule & Skill")
     lines.append("=" * 66)
     return "\n".join(lines)
 
@@ -247,8 +247,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Output raw JSON statistics.",
     )
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Reset live Token Guard and MCP savings counters cleanly to zero.",
+    )
 
     args = parser.parse_args(argv)
+    if args.reset:
+        agy_telemetry.reset_telemetry()
+        if not args.json:
+            print("Token Guard counters reset cleanly to zero.")
+
     stats = collect_stats(args.root.resolve())
 
     if args.json:

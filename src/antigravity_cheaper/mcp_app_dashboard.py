@@ -2,8 +2,8 @@
 
 Implements the SEP-1865 / `io.modelcontextprotocol/ui` JSON-RPC 2.0 `postMessage` bridge
 with zero external network/CDN dependencies (strict default-deny CSP compliant).
-Adapts automatically to Antigravity Light and Dark theme CSS variables and surfaces
-real-time 24/7 cross-project PreToolUse Guard + MCP token-savings telemetry.
+Designed in plain, human-readable English so anyone can immediately tell whether
+Token Guard is protecting their projects 24/7, how many tokens/quota it saved, and why.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Antigravity-Cheaper Token Dashboard</title>
+<title>Antigravity-Cheaper Token Guard</title>
 <style>
   :root {{
     --bg-primary: var(--color-background-primary, #0d1117);
@@ -56,15 +56,13 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
   .pill {{
     font-family: var(--font-mono);
     font-size: 11px;
-    padding: 2px 8px;
+    padding: 2px 9px;
     border-radius: 999px;
     border: 1px solid var(--border-primary);
     background: var(--bg-secondary);
     color: var(--accent-info);
   }}
   .pill.ok {{ color: var(--accent-success); border-color: var(--accent-success); }}
-  .pill.warn {{ color: var(--accent-warning); border-color: var(--accent-warning); }}
-  .pill.fail {{ color: var(--accent-danger); border-color: var(--accent-danger); }}
   .actions {{ display: flex; gap: 8px; }}
   button {{
     background: var(--bg-tertiary);
@@ -77,31 +75,39 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     cursor: pointer;
   }}
   button:hover {{ border-color: var(--accent-info); }}
+  button.danger-arm {{ border-color: var(--accent-danger); color: var(--accent-danger); }}
   button:disabled {{ opacity: 0.5; cursor: default; }}
-  .heartbeat {{
+  .status-banner {{
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: 10px;
+    padding: 11px 14px;
+    margin-bottom: 12px;
+  }}
+  .status-top {{
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-primary);
-    border-radius: 8px;
-    padding: 8px 12px;
-    margin-bottom: 12px;
-    font-size: 12px;
+    font-size: 13px;
   }}
   .dot {{
     display: inline-block;
-    width: 8px;
-    height: 8px;
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
     background: var(--accent-success);
-    margin-right: 6px;
+    margin-right: 7px;
+  }}
+  .status-explain {{
+    color: var(--text-secondary);
+    font-size: 12px;
+    margin-top: 5px;
   }}
   .grid {{
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
     gap: 10px;
     margin-bottom: 12px;
   }}
@@ -109,16 +115,16 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     background: var(--bg-secondary);
     border: 1px solid var(--border-primary);
     border-radius: 10px;
-    padding: 12px;
+    padding: 13px;
   }}
-  .card-label {{ font-size: 11px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.4px; }}
-  .card-value {{ font-family: var(--font-mono); font-size: 20px; font-weight: 700; margin-top: 4px; }}
-  .card-sub {{ font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); margin-top: 2px; }}
+  .card-label {{ font-size: 11px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.4px; font-weight: 600; }}
+  .card-value {{ font-family: var(--font-mono); font-size: 22px; font-weight: 700; margin-top: 4px; }}
+  .card-sub {{ font-size: 12px; color: var(--text-secondary); margin-top: 3px; }}
   .section {{
     background: var(--bg-secondary);
     border: 1px solid var(--border-primary);
     border-radius: 10px;
-    padding: 12px;
+    padding: 13px;
     margin-bottom: 12px;
     overflow-x: auto;
   }}
@@ -131,112 +137,140 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     margin-bottom: 8px;
   }}
   table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
-  th, td {{ text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border-primary); }}
+  th, td {{ text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--border-primary); vertical-align: top; }}
   th {{ color: var(--text-secondary); font-weight: 600; }}
+  .layer-name {{ font-weight: 600; color: var(--text-primary); }}
+  .layer-desc {{ font-size: 11px; color: var(--text-secondary); margin-top: 2px; }}
   .mono {{ font-family: var(--font-mono); }}
-  .chips {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }}
+  .green {{ color: var(--accent-success); }}
+  .chips {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }}
   .chip {{
     font-family: var(--font-mono);
     font-size: 11px;
-    padding: 2px 8px;
-    border-radius: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
     background: var(--bg-tertiary);
     border: 1px solid var(--border-primary);
     color: var(--text-primary);
   }}
-  .bar-track {{
-    width: 100%;
-    height: 8px;
-    background: var(--bg-tertiary);
-    border-radius: 4px;
-    overflow: hidden;
-    margin-top: 6px;
+  details {{
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: 10px;
+    padding: 10px 13px;
   }}
-  .bar-fill {{ height: 100%; background: var(--accent-success); border-radius: 4px; }}
+  summary {{
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    user-select: none;
+  }}
+  .details-body {{ margin-top: 10px; font-size: 12px; color: var(--text-secondary); }}
   .muted {{ color: var(--text-secondary); font-size: 12px; }}
 </style>
 </head>
 <body>
   <div class="header">
     <div class="title">
-      <span>Antigravity-Cheaper</span>
+      <span>Token Guard</span>
       <span class="pill">v{__version__}</span>
-      <span id="status-pill" class="pill ok">GUARD 24/7 ACTIVE</span>
+      <span id="status-pill" class="pill ok">PROTECTING 24/7</span>
     </div>
     <div class="actions">
-      <button id="btn-refresh" type="button">Refresh Live</button>
+      <button id="btn-refresh" type="button">Refresh</button>
+      <button id="btn-reset" type="button">Reset Stats</button>
     </div>
   </div>
 
-  <div class="heartbeat">
-    <div><span class="dot"></span><strong id="hb-status">24/7 Cross-Project Guard</strong> <span id="hb-detail" class="mono muted">Waiting for telemetry...</span></div>
-    <div id="hb-projects-count" class="mono muted">0 projects</div>
+  <div class="status-banner">
+    <div class="status-top">
+      <div><span class="dot"></span><strong id="hb-status">Automatic Protection Active</strong> <span id="hb-detail" class="muted">· Loading live activity...</span></div>
+      <div id="hb-projects-count" class="mono muted">0 projects</div>
+    </div>
+    <div class="status-explain">
+      Runs automatically across all your projects — saves Gemini quota by slicing file reads to exact lines, keeping terminal logs short, and mapping code without full-file dumps.
+    </div>
   </div>
 
   <div class="grid">
     <div class="card">
-      <div class="card-label">Total Tokens Saved</div>
-      <div id="kpi-saved" class="card-value" style="color: var(--accent-success);">0</div>
-      <div id="kpi-reduction" class="card-sub">MCP: 0 | Hook: 0</div>
+      <div class="card-label">Tokens Saved</div>
+      <div id="kpi-saved" class="card-value green">0</div>
+      <div id="kpi-reduction" class="card-sub">Starts counting automatically on next read</div>
     </div>
     <div class="card">
-      <div class="card-label">Est. USD Saved</div>
+      <div class="card-label">Est. Cost / Quota Saved</div>
       <div id="kpi-usd-pro" class="card-value" style="color: var(--accent-info);">$0.0000</div>
-      <div id="kpi-usd-flash" class="card-sub">Flash: $0.0000 | Pro rate</div>
+      <div id="kpi-usd-flash" class="card-sub">Flash: $0.0000 · Extends your quota</div>
     </div>
     <div class="card">
-      <div class="card-label">24/7 Hook Guard</div>
-      <div id="kpi-guard-events" class="card-value" style="color: var(--accent-success);">0</div>
-      <div id="kpi-guard-sub" class="card-sub">0 cmds | 0 reads | 0 blocked</div>
-    </div>
-    <div class="card">
-      <div class="card-label">MCP Calls &amp; Cache</div>
-      <div id="kpi-calls" class="card-value">0</div>
-      <div id="kpi-cache-hit" class="card-sub">Graph cache: 0.0% hit</div>
+      <div class="card-label">Actions Protected (24/7)</div>
+      <div id="kpi-actions" class="card-value">0</div>
+      <div id="kpi-actions-sub" class="card-sub">0 file reads · 0 commands · 0 maps</div>
     </div>
   </div>
 
   <div class="section">
-    <div class="section-title">24/7 PreToolUse Guard Activity (All Projects)</div>
+    <div class="section-title">How Token Guard Saves Your Tokens</div>
     <table>
-      <thead><tr><th>Guard Channel</th><th>Checked</th><th>Intervened / Saved</th></tr></thead>
+      <thead><tr><th>Protection Layer</th><th>Activity</th><th>Saved</th></tr></thead>
       <tbody>
         <tr>
-          <td class="mono">run_command (noise_sanitizer)</td>
-          <td id="g-cmds-checked" class="mono">0</td>
-          <td id="g-cmds-saved" class="mono">0 sanitized · 0 dumps blocked</td>
+          <td>
+            <div class="layer-name">Smart Partial File Reads</div>
+            <div class="layer-desc">Reads only the needed lines instead of whole files, and stops blind dumps (&gt;250 lines).</div>
+          </td>
+          <td id="row-reads-act" class="mono">0 sliced · 0 blocked</td>
+          <td id="row-reads-tok" class="mono green">0 tok</td>
         </tr>
         <tr>
-          <td class="mono">read_file (&gt;250 lines guard)</td>
-          <td id="g-reads-checked" class="mono">0</td>
-          <td id="g-reads-saved" class="mono">0 large dumps prevented</td>
+          <td>
+            <div class="layer-name">Clean Commands &amp; Test Logs</div>
+            <div class="layer-desc">Blocks raw file dumps and trims noisy test output while saving full logs to disk.</div>
+          </td>
+          <td id="row-cmds-act" class="mono">0 checked · 0 trimmed</td>
+          <td id="row-cmds-tok" class="mono green">0 tok</td>
+        </tr>
+        <tr>
+          <td>
+            <div class="layer-name">Fast Code Maps &amp; Skeletons</div>
+            <div class="layer-desc">Inspects repo layout and function signatures without loading implementation bodies.</div>
+          </td>
+          <td id="row-mcp-act" class="mono">0 lookups</td>
+          <td id="row-mcp-tok" class="mono green">0 tok</td>
         </tr>
       </tbody>
     </table>
-    <div id="projects-chips" class="chips"></div>
   </div>
 
   <div class="section">
-    <div class="section-title">Live MCP Tool Breakdown</div>
-    <table>
-      <thead><tr><th>Tool</th><th>Calls</th><th>Workspace</th></tr></thead>
-      <tbody id="tools-body">
-        <tr><td colspan="3" class="muted">Waiting for live telemetry from agy-symbol-server...</td></tr>
-      </tbody>
-    </table>
+    <div class="section-title">Projects Protected Automatically</div>
+    <div id="projects-chips" class="chips">
+      <span class="muted">No project activity yet — open any project and Token Guard will appear here automatically.</span>
+    </div>
   </div>
 
-  <div class="section">
-    <div class="section-title">Workspace Health &amp; Gemini Prefix Cache</div>
-    <div id="workspace-summary" class="mono muted">Loading workspace stats...</div>
-    <div class="bar-track"><div id="prefix-bar" class="bar-fill" style="width: 0%;"></div></div>
-  </div>
+  <details>
+    <summary>Technical Details (Workspace Index, Cache &amp; MCP Breakdown)</summary>
+    <div class="details-body">
+      <div id="workspace-summary" class="mono" style="margin-bottom: 8px;">Loading workspace details...</div>
+      <table>
+        <thead><tr><th>MCP Tool</th><th>Calls</th></tr></thead>
+        <tbody id="tools-body">
+          <tr><td colspan="2" class="muted">No MCP symbol calls yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </details>
 
 <script>
 (function() {{
   let nextId = 1;
   const pending = new Map();
   let lastRootDir = null;
+  let resetArmed = false;
+  let resetTimer = null;
 
   function applyHostStyles(ctx) {{
     if (!ctx) return;
@@ -267,7 +301,7 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
   }}
 
   function fmtNum(n) {{
-    return Number(n || 0).toLocaleString();
+    return Number(n || 0).toLocaleString("en-US");
   }}
 
   function esc(s) {{
@@ -285,56 +319,67 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     const totalSaved = Number(mcp.total_tokens_saved ?? mcp.tokens_saved ?? 0);
     const mcpSaved = Number(mcp.mcp_tokens_saved ?? mcp.tokens_saved ?? 0);
     const hookSaved = Number(mcp.hook_tokens_saved ?? guard.hook_tokens_saved ?? 0);
+    const overallPct = Number(mcp.overall_reduction_pct ?? mcp.reduction_pct ?? 0);
 
-    document.getElementById("kpi-saved").textContent = fmtNum(totalSaved);
-    document.getElementById("kpi-reduction").textContent =
-      "MCP: " + fmtNum(mcpSaved) + " (" + (mcp.reduction_pct || 0).toFixed(1) + "%) | Hook: " + fmtNum(hookSaved);
-    document.getElementById("kpi-usd-pro").textContent = "$" + Number(mcp.estimated_usd_saved_pro || 0).toFixed(4);
-    document.getElementById("kpi-usd-flash").textContent = "Flash: $" + Number(mcp.estimated_usd_saved_flash || 0).toFixed(4) + " | Pro rate";
-
-    const evTotal = Number(guard.events_total || 0);
     const cmdsChecked = Number(guard.commands_checked || 0);
     const cmdsSan = Number(guard.commands_sanitized || 0);
     const dumpsBlk = Number(guard.dumps_blocked || 0);
     const readsChecked = Number(guard.reads_checked || 0);
+    const boundedReads = Number(guard.bounded_reads || 0);
     const readsGuarded = Number(guard.large_reads_guarded || 0);
-    const interventions = cmdsSan + dumpsBlk + readsGuarded;
+    const mcpCalls = Number(mcp.calls_total || 0);
+    const totalActions = Number(guard.events_total || 0) + mcpCalls;
 
-    document.getElementById("kpi-guard-events").textContent = fmtNum(evTotal);
-    document.getElementById("kpi-guard-sub").textContent =
-      fmtNum(cmdsChecked) + " cmds · " + fmtNum(readsChecked) + " reads · " + fmtNum(interventions) + " saved";
-    document.getElementById("kpi-calls").textContent = fmtNum(mcp.calls_total);
-    document.getElementById("kpi-cache-hit").textContent = "Graph cache: " + (mcp.cache_hit_rate_pct || 0).toFixed(1) + "% hit";
-
-    const isActive = mcp.guard_status === "ACTIVE" || evTotal > 0 || Number(mcp.calls_total || 0) > 0;
+    const isActive = totalActions > 0;
     const pill = document.getElementById("status-pill");
-    pill.textContent = isActive ? "GUARD 24/7 ACTIVE" : "GUARD READY";
+    pill.textContent = isActive ? "PROTECTING 24/7" : "READY";
     pill.className = "pill " + (isActive ? "ok" : "");
 
     const lastAgo = mcp.last_activity_ago || "never";
     const lastProj = guard.last_project ? " in " + guard.last_project : "";
-    const lastKind = guard.last_event_kind ? " (" + guard.last_event_kind + ")" : "";
-    document.getElementById("hb-detail").textContent =
-      isActive ? ("· Last event: " + lastAgo + lastProj + lastKind) : "· Hook armed across all workspaces";
+    document.getElementById("hb-status").textContent = isActive
+      ? "Automatic Protection Active"
+      : "Ready & Watching All Projects";
+    document.getElementById("hb-detail").textContent = isActive
+      ? ("· Last activity: " + lastAgo + lastProj)
+      : "· Counters start updating on your next file read or command";
 
     const projects = guard.projects_seen || {{}};
     const projEntries = Object.entries(projects).sort((a, b) => b[1] - a[1]);
     document.getElementById("hb-projects-count").textContent =
-      projEntries.length + " project" + (projEntries.length === 1 ? "" : "s") + " protected";
+      projEntries.length + " project" + (projEntries.length === 1 ? "" : "s");
 
-    document.getElementById("g-cmds-checked").textContent = fmtNum(cmdsChecked);
-    document.getElementById("g-cmds-saved").textContent =
-      fmtNum(cmdsSan) + " sanitized · " + fmtNum(dumpsBlk) + " dumps blocked";
-    document.getElementById("g-reads-checked").textContent = fmtNum(readsChecked);
-    document.getElementById("g-reads-saved").textContent =
-      fmtNum(readsGuarded) + " large dumps prevented (+" + fmtNum(hookSaved) + " tok)";
+    document.getElementById("kpi-saved").textContent = fmtNum(totalSaved);
+    document.getElementById("kpi-reduction").textContent = totalSaved > 0
+      ? (overallPct.toFixed(1) + "% fewer tokens sent vs. full reads")
+      : "Starts counting automatically on next read";
+
+    document.getElementById("kpi-usd-pro").textContent = "$" + Number(mcp.estimated_usd_saved_pro || 0).toFixed(4);
+    document.getElementById("kpi-usd-flash").textContent =
+      "Flash: $" + Number(mcp.estimated_usd_saved_flash || 0).toFixed(4) + " · Pro rate";
+
+    document.getElementById("kpi-actions").textContent = fmtNum(totalActions);
+    document.getElementById("kpi-actions-sub").textContent =
+      fmtNum(readsChecked) + " file reads · " + fmtNum(cmdsChecked) + " commands · " + fmtNum(mcpCalls) + " maps";
+
+    document.getElementById("row-reads-act").textContent =
+      fmtNum(boundedReads) + " sliced · " + fmtNum(readsGuarded) + " blocked (" + fmtNum(readsChecked) + " total)";
+    document.getElementById("row-reads-tok").textContent = fmtNum(hookSaved) + " tok";
+
+    document.getElementById("row-cmds-act").textContent =
+      fmtNum(cmdsChecked) + " checked · " + fmtNum(cmdsSan + dumpsBlk) + " trimmed/blocked";
+    document.getElementById("row-cmds-tok").textContent = cmdsSan + dumpsBlk > 0 ? "Included above" : "Clean";
+
+    document.getElementById("row-mcp-act").textContent =
+      fmtNum(mcpCalls) + " lookups (" + (mcp.cache_hit_rate_pct || 0).toFixed(0) + "% graph cache)";
+    document.getElementById("row-mcp-tok").textContent = fmtNum(mcpSaved) + " tok";
 
     const chips = document.getElementById("projects-chips");
     if (projEntries.length === 0) {{
-      chips.innerHTML = '<span class="muted">Active across all workspaces automatically once any command or read runs.</span>';
+      chips.innerHTML = '<span class="muted">No project activity yet — open any project and Token Guard will appear here automatically.</span>';
     }} else {{
-      chips.innerHTML = projEntries.slice(0, 10).map(([name, cnt]) =>
-        '<span class="chip">' + esc(name) + ': ' + fmtNum(cnt) + '</span>'
+      chips.innerHTML = projEntries.slice(0, 12).map(([name, cnt]) =>
+        '<span class="chip">' + esc(name) + ' · ' + fmtNum(cnt) + '</span>'
       ).join("");
     }}
 
@@ -342,26 +387,24 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     const byTool = mcp.calls_by_tool || {{}};
     const entries = Object.entries(byTool);
     if (entries.length === 0) {{
-      tbody.innerHTML = '<tr><td colspan="3" class="muted">No MCP symbol calls recorded yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="2" class="muted">No MCP symbol lookups recorded yet.</td></tr>';
     }} else {{
       tbody.innerHTML = entries.map(([name, count]) =>
-        '<tr><td class="mono">' + esc(name) + '</td><td class="mono">' + fmtNum(count) + '</td><td class="mono muted">' + esc(sc.root || ".") + '</td></tr>'
+        '<tr><td class="mono">' + esc(name) + '</td><td class="mono">' + fmtNum(count) + '</td></tr>'
       ).join("");
     }}
 
     const pTok = Number(cache.total_prefix_tokens || 0);
-    const pct = Math.min(100, Math.round((pTok / 2048) * 100));
-    document.getElementById("prefix-bar").style.width = pct + "%";
     document.getElementById("workspace-summary").textContent =
-      "Modules: " + fmtNum(src.total_files) + " | Prefix Cache: " + fmtNum(pTok) + " / 2,048 tok (" +
-      (cache.is_eligible ? "ELIGIBLE 90% off" : "warming") + ") | Memories: " + fmtNum(mem.count) +
+      "Workspace: " + (sc.root || ".") + " | Indexed Modules: " + fmtNum(src.total_files) +
+      " | Static Prefix: " + fmtNum(pTok) + " tok | Memories: " + fmtNum(mem.count) +
       " | Lock: " + ((sc.prefix_lock && sc.prefix_lock.locked) ? "LOCKED" : "UNLOCKED");
 
     notifySize();
   }}
 
   function notifySize() {{
-    const h = Math.min(900, Math.max(280, document.documentElement.scrollHeight));
+    const h = Math.min(920, Math.max(300, document.documentElement.scrollHeight));
     postRpc({{ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: {{ height: h }} }});
   }}
 
@@ -399,6 +442,37 @@ DASHBOARD_HTML = f"""<!DOCTYPE html>
     }} catch (_e) {{
       // Host may restrict serverTools on some surfaces
     }} finally {{
+      btn.disabled = false;
+    }}
+  }});
+
+  document.getElementById("btn-reset").addEventListener("click", async () => {{
+    const btn = document.getElementById("btn-reset");
+    if (!resetArmed) {{
+      resetArmed = true;
+      btn.textContent = "Confirm Reset?";
+      btn.classList.add("danger-arm");
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {{
+        resetArmed = false;
+        btn.textContent = "Reset Stats";
+        btn.classList.remove("danger-arm");
+      }}, 4000);
+      return;
+    }}
+    clearTimeout(resetTimer);
+    resetArmed = false;
+    btn.classList.remove("danger-arm");
+    btn.textContent = "Resetting...";
+    btn.disabled = true;
+    try {{
+      const args = lastRootDir ? {{ root_dir: lastRootDir, reset_stats: true }} : {{ reset_stats: true }};
+      const res = await sendRequest("tools/call", {{ name: "open_token_dashboard", arguments: args }});
+      if (res && res.structuredContent) renderData(res.structuredContent);
+    }} catch (_e) {{
+      // Host may restrict serverTools on some surfaces
+    }} finally {{
+      btn.textContent = "Reset Stats";
       btn.disabled = false;
     }}
   }});

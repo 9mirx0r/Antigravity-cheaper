@@ -52,6 +52,14 @@ _RE_RUST_FN = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+|async\s+|uns
 _RE_RUST_STRUCT = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait)\s+([A-Za-z0-9_]+)")
 _RE_GO_FUNC = re.compile(r"^\s*func\s+(?:\([^)]+\)\s+)?([A-Za-z0-9_]+)")
 _RE_GO_TYPE = re.compile(r"^\s*type\s+([A-Za-z0-9_]+)\s+(?:struct|interface)")
+_RE_CS_TYPE = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|abstract|sealed|partial|readonly)\s+)*"
+    r"(?:class|struct|interface|record|enum)\s+([A-Za-z0-9_]+)"
+)
+_RE_CS_METHOD = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async)\s+)+"
+    r"(?:[\w<>?\[\],.\s]+?\s+)?([A-Za-z0-9_]+)(?:\s*<[^>]+>)?\s*\("
+)
 _RE_IDENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b")
 
 
@@ -132,6 +140,7 @@ CODE_EXTENSIONS = {
     ".tsx": "typescript",
     ".rs": "rust",
     ".go": "go",
+    ".cs": "csharp",
     ".java": "java",
     ".c": "c",
     ".cpp": "cpp",
@@ -321,7 +330,7 @@ def extract_regex_symbols(code: str, rel_path: str, lang: str) -> FileSymbols:
     lines = code.splitlines()
 
     for idx, line in enumerate(lines, 1):
-        m = _RE_CLASS.search(line) or _RE_RUST_STRUCT.search(line) or _RE_GO_TYPE.search(line)
+        m = _RE_CLASS.search(line) or _RE_RUST_STRUCT.search(line) or _RE_GO_TYPE.search(line) or _RE_CS_TYPE.search(line)
         if m:
             fs.defs.append(
                 SymbolDef(
@@ -345,7 +354,13 @@ def extract_regex_symbols(code: str, rel_path: str, lang: str) -> FileSymbols:
             )
             continue
 
-        m = _RE_FUNC.search(line) or _RE_ARROW.search(line) or _RE_RUST_FN.search(line) or _RE_GO_FUNC.search(line)
+        m = (
+            _RE_FUNC.search(line)
+            or _RE_ARROW.search(line)
+            or _RE_RUST_FN.search(line)
+            or _RE_GO_FUNC.search(line)
+            or (_RE_CS_METHOD.search(line) if lang == "csharp" else None)
+        )
         if m:
             fs.defs.append(
                 SymbolDef(

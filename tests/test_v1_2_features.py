@@ -225,13 +225,13 @@ class TestV12Features(unittest.TestCase):
         big_md = proj_dir / "README.md"
         big_md.write_text("\n".join(f"line {i} documentation text" for i in range(320)) + "\n", encoding="utf-8")
 
-        # 1. Bounded read on big source file -> ALLOW
+        # 1. Bounded read on big source file -> ALLOW + credits real tokens avoided!
         dec1, kind1, saved1 = noise_sanitizer.process_read_file(
             {"Path": str(big_py), "StartLine": 1, "EndLine": 80}, str(proj_dir)
         )
         self.assertEqual(dec1["decision"], "allow")
-        self.assertEqual(kind1, "read_allow")
-        self.assertEqual(saved1, 0)
+        self.assertEqual(kind1, "read_bounded")
+        self.assertGreater(saved1, 500)
 
         # 2. Small source file or markdown doc -> ALLOW
         dec2, _, _ = noise_sanitizer.process_read_file({"Path": str(small_py)}, str(proj_dir))
@@ -246,18 +246,67 @@ class TestV12Features(unittest.TestCase):
         self.assertEqual(kind4, "read_guarded")
         self.assertGreater(saved4, 500)
 
-        # 4. Recording guard events updates unified telemetry heartbeat & cross-project counters
-        agy_telemetry.record_guard_event("cmd_sanitized", project_name=str(proj_dir), tokens_saved=2500)
-        agy_telemetry.record_guard_event("read_guarded", project_name=str(proj_dir), tokens_saved=saved4)
+        # 4. Recording guard events updates unified telemetry heartbeat, filters tmp* dirs & supports reset
+        agy_telemetry.record_guard_event("read_bounded", project_name=str(proj_dir), tokens_saved=saved1, baseline_tokens=saved1 + 400)
+        agy_telemetry.record_guard_event("cmd_sanitized", project_name="tmpegtxwk00", tokens_saved=2500, baseline_tokens=3000)
+        agy_telemetry.record_guard_event("read_guarded", project_name=str(proj_dir), tokens_saved=saved4, baseline_tokens=saved4 + 500)
         summary = agy_telemetry.get_savings_summary()
         self.assertEqual(summary["guard_status"], "ACTIVE")
-        self.assertEqual(summary["guard"]["events_total"], 2)
+        self.assertEqual(summary["guard"]["events_total"], 3)
+        self.assertEqual(summary["guard"]["bounded_reads"], 1)
         self.assertEqual(summary["guard"]["commands_sanitized"], 1)
         self.assertEqual(summary["guard"]["large_reads_guarded"], 1)
         self.assertEqual(summary["guard"]["last_project"], "DemoApp")
+        self.assertNotIn("tmpegtxwk00", summary["guard"]["projects_seen"])
         self.assertEqual(summary["guard"]["projects_seen"]["DemoApp"], 2)
-        self.assertEqual(summary["total_tokens_saved"], 2500 + saved4)
+        self.assertEqual(summary["total_tokens_saved"], saved1 + 2500 + saved4)
+        self.assertGreater(summary["overall_reduction_pct"], 50.0)
         self.assertGreater(summary["estimated_usd_saved_pro"], 0)
+
+        # 5. Reset via open_token_dashboard(reset_stats=True) clears all counters cleanly
+        _, sc_reset = agy_mcp_server.execute_tool_with_structured(
+            "open_token_dashboard", {"root_dir": str(proj_dir), "reset_stats": True}
+        )
+        assert sc_reset is not None
+        self.assertEqual(sc_reset["mcp_savings"]["total_tokens_saved"], 0)
+        self.assertEqual(sc_reset["mcp_savings"]["guard"]["events_total"], 0)
+
+    def test_csharp_skeleton_symbols_and_repomap(self):
+        from antigravity_cheaper import agy_ast, agy_repomap
+
+        cs_file = self.root / "CombatManager.cs"
+        cs_file.write_text(
+            "using System;\n"
+            "namespace Game.Combat\n"
+            "{\n"
+            "    /// <summary>Handles combat calculations.</summary>\n"
+            "    public class CombatManager\n"
+            "    {\n"
+            "        public int MaxHealth { get; set; }\n"
+            "        public float ComputeDamage(float baseDmg, float armor)\n"
+            "        {\n"
+            "            var reduced = baseDmg - armor * 0.5f;\n"
+            "            if (reduced < 1f) return 1f;\n"
+            "            return reduced * 1.25f;\n"
+            "        }\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        skel = agy_ast.generate_skeleton(cs_file)
+        self.assertIn("public class CombatManager", skel)
+        self.assertIn("ComputeDamage(float baseDmg, float armor) { ... }", skel)
+        self.assertNotIn("reduced * 1.25f", skel)
+
+        syms = agy_ast.extract_symbols(cs_file)
+        sym_names = {s["name"] for s in syms}
+        self.assertIn("CombatManager", sym_names)
+        self.assertIn("ComputeDamage", sym_names)
+
+        graph = agy_repomap.RepoMapGraph(self.root)
+        graph.scan()
+        self.assertIn("CombatManager.cs", graph.files)
 
     def test_doctor_runs_end_to_end_and_formats_report(self):
         repo_root = Path(__file__).resolve().parents[1]
