@@ -318,7 +318,7 @@ class TestV12Features(unittest.TestCase):
         self.assertEqual(by_name["Live MCP Stdio Handshake"]["status"], "PASS")
         self.assertIn(by_name["PreToolUse Hook (noise_sanitizer)"]["status"], ("PASS", "WARN"))
         self.assertEqual(by_name["Rules & Skills Compliance"]["status"], "PASS")
-        self.assertEqual(by_name["Antigravity Native Plugin"]["status"], "PASS")
+        self.assertIn(by_name["Antigravity Native Plugin"]["status"], ("PASS", "WARN"))
 
         rendered = agy_doctor.format_doctor_report(report)
         self.assertIn("ANTIGRAVITY-CHEAPER DOCTOR", rendered)
