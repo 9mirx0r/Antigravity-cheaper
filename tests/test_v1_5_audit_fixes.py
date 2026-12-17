@@ -210,7 +210,10 @@ class TestV15AuditFixes(unittest.TestCase):
         mcp_dir = self.root / "mcp"
         mcp_dir.mkdir()
         huge = mcp_dir / "huge.py"
-        huge.write_text("\n".join(f"def f_{i}():\n    return {i}" for i in range(180)) + "\n", encoding="utf-8")
+        huge.write_text(
+            "\n".join(f"def function_handler_{i}(value: int) -> int:\n    return value + {i}" for i in range(180)) + "\n",
+            encoding="utf-8",
+        )
 
         dec_deny, kind_deny, _ = noise_sanitizer.process_read_file({"Path": str(huge)}, str(self.root))
         self.assertEqual(dec_deny["decision"], "deny")
@@ -423,8 +426,9 @@ class TestV15AuditFixes(unittest.TestCase):
 
     def test_m19_doctor_hook_exit_code_and_no_telemetry_pollution(self):
         agy_telemetry.reset_telemetry(self.tel_path)
-        repo_root = Path(__file__).resolve().parents[1]
-        report = agy_doctor.run_doctor(repo_root)
+        # Register a workspace hook in self.root so this test verifies PASS deterministically on clean CI runners
+        agy_setup.configure_hook_file(self.root / ".agents" / "hooks.json", mode="tool", dry_run=False)
+        report = agy_doctor.run_doctor(self.root)
         by_name = {c["name"]: c for c in report["checks"]}
         self.assertEqual(by_name["PreToolUse Hook (noise_sanitizer)"]["status"], "PASS")
         self.assertIn("exit-code=3", by_name["PreToolUse Hook (noise_sanitizer)"]["summary"])

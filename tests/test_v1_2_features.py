@@ -316,7 +316,7 @@ class TestV12Features(unittest.TestCase):
 
         by_name = {c["name"]: c for c in report["checks"]}
         self.assertEqual(by_name["Live MCP Stdio Handshake"]["status"], "PASS")
-        self.assertEqual(by_name["PreToolUse Hook (noise_sanitizer)"]["status"], "PASS")
+        self.assertIn(by_name["PreToolUse Hook (noise_sanitizer)"]["status"], ("PASS", "WARN"))
         self.assertEqual(by_name["Rules & Skills Compliance"]["status"], "PASS")
         self.assertEqual(by_name["Antigravity Native Plugin"]["status"], "PASS")
 
