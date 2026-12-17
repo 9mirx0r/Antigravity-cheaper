@@ -40,6 +40,12 @@ _JS_METHOD_START = re.compile(
 _JS_ARROW_START = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*(?::\s*[^=]+)?\s*=\s*(?:async\s+)?(?:<[^>]+>)?\s*\("
 )
+_JS_CLASS_ARROW_START = re.compile(
+    r"^\s*(?:(?:public|private|protected|static|readonly|override|declare)\s+)*[\w$]+\s*(?::\s*[^=]+)?\s*=\s*(?:async\s+)?(?:<[^>]+>)?\s*(?:\([^)]*\)|[\w$]+)\s*(?::\s*[^=]+)?\s*=>"
+)
+_JS_CALLBACK_START = re.compile(
+    r"^\s*[\w$.]+\s*\([^)]*(?:(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>|function\s*\([^)]*\))\s*\{"
+)
 
 _JS_SYM_CLASS = re.compile(r"^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([\w$]+)")
 _JS_SYM_IFACE = re.compile(r"^(?:export\s+)?interface\s+([\w$]+)")
@@ -80,8 +86,15 @@ _CS_TYPE_PAT = re.compile(
     r"(?:class|struct|interface|record(?:\s+(?:class|struct))?|enum)\s+([\w]+)"
 )
 _CS_METHOD_START = re.compile(
-    r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|extern|unsafe|new|partial)\s+)+"
-    r"(?:[\w<>?\[\],.\s]+?\s+)?([\w]+)(?:\s*<[^>]+>)?\s*\("
+    r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|extern|unsafe|new|partial)\s+)*"
+    r"(?:(?:[\w<>?\[\],.]+\s+)+)([\w]+)(?:\s*<[^>]+>)?\s*\("
+)
+_CS_CTOR_START = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static)\s+)+([\w]+)\s*\("
+)
+_CS_PROPERTY_BLOCK_START = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|new|required)\s+)+"
+    r"[\w<>?\[\],.]+\s+[\w]+\s*(?:\{|$)"
 )
 
 _CONTROL_KEYWORDS = ("if", "for", "foreach", "while", "switch", "catch", "return", "throw", "else", "using", "lock")
@@ -560,12 +573,23 @@ def js_ts_skeleton(code: str) -> str:
             i += 1
             continue
 
-        # Inside class: closing brace, methods (single- or multi-line), fields
+        # Inside class: closing brace, arrow class fields, methods (single- or multi-line), fields
         if in_class:
             cur_indent = len(line) - len(line.lstrip())
             if stripped == "}" and cur_indent <= class_indent:
                 output_lines.append(line)
                 in_class = False
+                i += 1
+                continue
+
+            if _JS_CLASS_ARROW_START.match(line):
+                collected = _collect_signature_until_brace(lines, i, lang="js")
+                if collected is not None and "=>" in collected[0]:
+                    sig, brace_line = collected
+                    output_lines.append(f"{sig} {{ ... }}")
+                    i = skip_code_block(lines, brace_line, lang="js") + 1
+                    continue
+                output_lines.append(line)
                 i += 1
                 continue
 
@@ -602,8 +626,22 @@ def js_ts_skeleton(code: str) -> str:
                 i = skip_code_block(lines, brace_line, lang="js") + 1
                 continue
 
-        # Imports & Exports
-        if stripped.startswith("import ") or (stripped.startswith("export ") and "{" not in stripped):
+        # Route handlers / callbacks like app.get('/path', (req, res) => { ... })
+        if _JS_CALLBACK_START.match(line):
+            collected = _collect_signature_until_brace(lines, i, lang="js")
+            if collected is not None:
+                sig, brace_line = collected
+                output_lines.append(f"{sig} {{ ... }});")
+                i = skip_code_block(lines, brace_line, lang="js") + 1
+                continue
+
+        # Imports & Exports (including CommonJS module.exports / exports.*)
+        if (
+            stripped.startswith("import ")
+            or stripped.startswith("module.exports")
+            or stripped.startswith("exports.")
+            or (stripped.startswith("export ") and "{" not in stripped)
+        ):
             output_lines.append(line)
             i += 1
             continue
@@ -942,7 +980,7 @@ def rust_symbols(code: str) -> list[dict[str, Any]]:
 
 
 def csharp_skeleton(code: str) -> str:
-    """Generate skeleton for C# (.cs) source code (handles Allman & K&R braces)."""
+    """Generate skeleton for C# (.cs) source code (handles Allman & K&R braces, implicit private methods, properties)."""
     lines = code.splitlines()
     output_lines: list[str] = []
     i = 0
@@ -970,8 +1008,9 @@ def csharp_skeleton(code: str) -> str:
             i += 1
             continue
 
-        # Method / constructor declaration (elide brace-delimited body)
-        if _CS_METHOD_START.match(line) and not any(
+        # Method / constructor declaration (including implicit-private Unity methods like `void Update()`)
+        is_method_like = bool(_CS_METHOD_START.match(line) or _CS_CTOR_START.match(line))
+        if is_method_like and not any(
             stripped.startswith(f"{kw} ") or stripped.startswith(f"{kw}(") for kw in _CONTROL_KEYWORDS
         ):
             if stripped.endswith(";") or "=>" in stripped:
@@ -985,7 +1024,20 @@ def csharp_skeleton(code: str) -> str:
                 i = skip_code_block(lines, brace_line, lang="js") + 1
                 continue
 
-        # Keep structural braces, fields, properties, and enum members
+        # Properties with multi-line getter/setter bodies (avoid leaking body lines)
+        if _CS_PROPERTY_BLOCK_START.match(line) and "(" not in stripped:
+            if stripped.endswith(";") or "{ get;" in stripped or "{ set;" in stripped or "=>" in stripped:
+                output_lines.append(line)
+                i += 1
+                continue
+            collected = _collect_signature_until_brace(lines, i, lang="js")
+            if collected is not None:
+                sig, brace_line = collected
+                output_lines.append(f"{sig} {{ get; set; /* ... */ }}")
+                i = skip_code_block(lines, brace_line, lang="js") + 1
+                continue
+
+        # Keep structural braces, fields, auto-properties, and enum members
         if stripped in ("{", "}") or stripped.endswith(";") or "{ get;" in stripped or "{ set;" in stripped:
             output_lines.append(line)
         i += 1
@@ -1004,7 +1056,7 @@ def csharp_symbols(code: str) -> list[dict[str, Any]]:
         if m_type:
             symbols.append({"name": m_type.group(1), "kind": "class", "line": idx, "signature": stripped[:120]})
             continue
-        m_meth = _CS_METHOD_START.match(line)
+        m_meth = _CS_METHOD_START.match(line) or _CS_CTOR_START.match(line)
         if m_meth and not any(
             stripped.startswith(f"{kw} ") or stripped.startswith(f"{kw}(") for kw in _CONTROL_KEYWORDS
         ):
@@ -1016,32 +1068,49 @@ def csharp_symbols(code: str) -> list[dict[str, Any]]:
 # Dispatcher & CLI
 # ---------------------------------------------------------------------------
 
+PYTHON_EXTENSIONS = {".py", ".pyi"}
+SUPPORTED_AST_DESC = "Python (.py/.pyi), JS/TS (.js/.jsx/.ts/.tsx/.mjs/.cjs), Go (.go), Rust (.rs), C# (.cs)"
+
 
 def generate_skeleton(source_path: str | Path, style: str = "ellipsis") -> str:
-    """Generate code skeleton for a given file."""
+    """Generate code skeleton for a supported source file (with Never-Worse size invariant)."""
     path = Path(source_path)
     if not path.exists():
         raise FileNotFoundError(f"Source file not found: {source_path}")
 
     code = path.read_text(encoding="utf-8-sig", errors="replace")
+    ext = path.suffix.lower()
+
     if is_js_ts_file(path):
-        return js_ts_skeleton(code)
-    if is_go_file(path):
-        return go_skeleton(code)
-    if is_rust_file(path):
-        return rust_skeleton(code)
-    if is_csharp_file(path):
-        return csharp_skeleton(code)
-    return python_skeleton(code, style=style)
+        result = js_ts_skeleton(code)
+    elif is_go_file(path):
+        result = go_skeleton(code)
+    elif is_rust_file(path):
+        result = rust_skeleton(code)
+    elif is_csharp_file(path):
+        result = csharp_skeleton(code)
+    elif ext in PYTHON_EXTENSIONS:
+        result = python_skeleton(code, style=style)
+    else:
+        raise ValueError(
+            f"Unsupported language for AST skeleton: '{ext or path.name}'. Supported: {SUPPORTED_AST_DESC}."
+        )
+
+    # Never-Worse invariant: never return a skeleton larger than the original source
+    if len(result) >= len(code) and code.strip():
+        return code
+    return result
 
 
 def extract_symbols(source_path: str | Path) -> list[dict[str, Any]]:
-    """Extract symbol list for a given file."""
+    """Extract symbol list for a supported source file."""
     path = Path(source_path)
     if not path.exists():
         raise FileNotFoundError(f"Source file not found: {source_path}")
 
     code = path.read_text(encoding="utf-8-sig", errors="replace")
+    ext = path.suffix.lower()
+
     if is_js_ts_file(path):
         return js_ts_symbols(code)
     if is_go_file(path):
@@ -1050,10 +1119,14 @@ def extract_symbols(source_path: str | Path) -> list[dict[str, Any]]:
         return rust_symbols(code)
     if is_csharp_file(path):
         return csharp_symbols(code)
-    return python_symbols(code)
+    if ext in PYTHON_EXTENSIONS:
+        return python_symbols(code)
+    raise ValueError(
+        f"Unsupported language for symbol extraction: '{ext or path.name}'. Supported: {SUPPORTED_AST_DESC}."
+    )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Token Guard AST Skeleton and Symbol Extractor")
     subparsers = parser.add_subparsers(dest="command", help="Subcommand to execute")
 
@@ -1072,9 +1145,10 @@ def main() -> int:
     p_symbols.add_argument("--json", action="store_true", help="Output in JSON format")
     p_symbols.add_argument("--out", "-o", help="Output file path (default stdout)")
 
+    raw_args = list(argv) if argv is not None else sys.argv[1:]
     # Support shorthand: `agy-ast <file>`
-    if len(sys.argv) == 2 and not sys.argv[1].startswith("-") and sys.argv[1] not in ("skeleton", "symbols"):
-        source = sys.argv[1]
+    if len(raw_args) == 1 and not raw_args[0].startswith("-") and raw_args[0] not in ("skeleton", "symbols"):
+        source = raw_args[0]
         try:
             print(generate_skeleton(source))
             return 0
@@ -1082,7 +1156,7 @@ def main() -> int:
             sys.stderr.write(f"Error: {e}\n")
             return 1
 
-    args = parser.parse_args()
+    args = parser.parse_args(raw_args)
 
     if not args.command:
         parser.print_help()

@@ -1,20 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e293b"/>
+    <linearGradient id="tg-canvas" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#272623"/>
+      <stop offset="100%" stop-color="#191917"/>
     </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#34d399"/>
+    <linearGradient id="tg-clay" x1="12%" y1="8%" x2="88%" y2="94%">
+      <stop offset="0%" stop-color="#E58D6E"/>
+      <stop offset="55%" stop-color="#D97757"/>
+      <stop offset="100%" stop-color="#C46243"/>
     </linearGradient>
   </defs>
-  <!-- 10% safe padding around rounded emblem for Light and Dark themes -->
-  <rect x="24" y="24" width="208" height="208" rx="44" fill="url(#bg)" stroke="url(#accent)" stroke-width="8"/>
-  <!-- Shield / Code Layers Icon -->
-  <path d="M128 56 L186 78 V126 C186 164 160 192 128 204 C96 192 70 164 70 126 V78 Z" fill="none" stroke="url(#accent)" stroke-width="10" stroke-linejoin="round"/>
-  <!-- Precision Code Brackets + Spark -->
-  <path d="M106 106 L88 126 L106 146" fill="none" stroke="#38bdf8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M150 106 L168 126 L150 146" fill="none" stroke="#34d399" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M134 98 L120 128 H134 L122 156" fill="none" stroke="#f8fafc" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Warm charcoal squircle with subtle clay rim, crisp at 16px and 256px -->
+  <rect x="14" y="14" width="228" height="228" rx="56" fill="url(#tg-canvas)"/>
+  <rect x="18" y="18" width="220" height="220" rx="52" fill="none" stroke="url(#tg-clay)" stroke-width="5.5" opacity="0.72"/>
+  <!-- Minimal architectural Token Guard shield in warm terracotta -->
+  <path d="M128 48 L192 73 V125 C192 167 163 197 128 211 C93 197 64 167 64 125 V73 Z" fill="#D97757" fill-opacity="0.14" stroke="url(#tg-clay)" stroke-width="11" stroke-linejoin="round"/>
+  <!-- 3 Progressive Disclosure Layers (wide -> medium -> exact slice) + live sage indicator -->
+  <rect x="89" y="96" width="78" height="13.5" rx="6.75" fill="#F2F1EC"/>
+  <rect x="89" y="122" width="56" height="13.5" rx="6.75" fill="#D8D6CE"/>
+  <rect x="89" y="148" width="33" height="13.5" rx="6.75" fill="#E58D6E"/>
+  <circle cx="154" cy="154.75" r="8.5" fill="#52C18B"/>
 </svg>

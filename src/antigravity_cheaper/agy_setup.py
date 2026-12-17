@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Auto-configuration wizard for Antigravity-Cheaper.
+"""Auto-configuration wizard & safe transactional installer for Antigravity-Cheaper.
 
-Safely detects and configures:
-- MCP Symbol Server (`agy-symbol-server`) in Antigravity 2.0 Global (`~/.gemini/config/mcp_config.json`),
-  Antigravity Workspace (`.agents/mcp_config.json`), legacy IDE, Cursor, and Claude Desktop
-- PreToolUse Noise Sanitizer hook (`hooks.json` -> `agy-sanitize` or `python -m antigravity_cheaper.noise_sanitizer`)
-- Token Discipline workspace/global rule (`token_discipline.md`)
-- Token Guard progressive-disclosure skill (`token-guard/SKILL.md`)
-- Native Antigravity Plugin installation (`~/.gemini/config/plugins/antigravity-cheaper/`)
-
-Supports `python`, `uv` (`uv run --directory`), `tool` (`agy-mcp-server` on PATH), and `auto` modes.
+Safety guarantees (v1.5.0):
+- Never overwrites malformed JSON config files (supports JSONC comments/trailing commas;
+  refuses to write and exits non-zero if parsing still fails).
+- Creates a `.bak` backup before modifying existing config files and writes atomically
+  via temporary file + `os.replace`.
+- Targets Google Antigravity configs ONLY by default (requires explicit `--target cursor`,
+  `--target claude`, or `--target all` to touch third-party apps).
+- Returns a real non-zero exit code whenever any installation step fails.
+- Removes stale files when upgrading the native plugin bundle.
 """
 
 from __future__ import annotations
@@ -18,25 +18,27 @@ import argparse
 import importlib.resources
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .agy_pricing import DEFAULT_READ_GUARD_LINES
 
 SERVER_NAME = "agy-symbol-server"
 HOOK_NAME = "noise-sanitizer"
 PLUGIN_NAME = "antigravity-cheaper"
 
 DEFAULT_SERVER_CONFIG = {
-    "command": "python",
+    "command": sys.executable,
     "args": ["-m", "antigravity_cheaper.agy_mcp_server"],
 }
 
-DEFAULT_RULE_CONTENT = """# Governance Rule: Context Discipline & Token Efficiency
+DEFAULT_RULE_CONTENT = f"""# Governance Rule: Context Discipline & Token Efficiency
 
-Enforced across this Antigravity (AGY) workspace to preserve context capacity, maximize Gemini Context Caching (>85% cache hit rate), and prevent quadratic token growth.
+Enforced across this Antigravity (AGY) workspace to preserve context capacity, keep prompt prefixes stable, and reduce unnecessary token growth.
 
 ## 1. Output & Implementation Discipline
 - **YAGNI first**: Check if code is needed, already exists, or is covered by the standard library before writing custom abstractions or adding dependencies.
@@ -45,7 +47,7 @@ Enforced across this Antigravity (AGY) workspace to preserve context capacity, m
 - **Verify and stop**: Once acceptance tests pass, stop without speculative refactors.
 
 ## 2. Progressive Symbol Navigation
-- Never dump large files (>150 lines) blindly.
+- Never dump large source files (>{DEFAULT_READ_GUARD_LINES} lines) blindly without `StartLine`/`EndLine`.
 - Locate definitions first using `get_repo_map`, `get_file_skeleton`, `get_symbol_subgraph`, or `grep_search`.
 - Read targeted line slices with `read_file` (or `view_file`) using explicit `StartLine` and `EndLine`.
 
@@ -62,7 +64,7 @@ Enforced across this Antigravity (AGY) workspace to preserve context capacity, m
 DEFAULT_SKILL_CONTENT = """---
 name: token-guard
 description: >-
-  Optimizes token consumption and quota management in complex engineering tasks, massive log debugging, deep codebase exploration, and long-horizon agentic workflows. Activates on context saturation, voluminous traces, multi-file inspection, or extended runs to enforce Progressive Disclosure, Gemini Context Caching preservation (>85% hit rate), and compact handoffs.
+  Optimizes token consumption and quota usage in complex engineering tasks, massive log debugging, deep codebase exploration, and long-horizon agentic workflows. Enforces progressive disclosure (RepoMap -> AST Skeleton -> Bounded Slice) and bounded shell/file inspection.
 ---
 
 # Token Guard: Progressive Disclosure & Context Engineering
@@ -72,23 +74,79 @@ Acquire codebase context in layers instead of dumping whole files:
 
 ## Key Commands & MCP Tools
 - `get_repo_map` / `agyc map --root . --budget 1200`: PageRank workspace outline.
-- `get_file_skeleton` / `agyc skeleton --source <file>`: AST signatures (Python, JS/TS, Go, Rust) with bodies elided.
+- `get_file_skeleton` / `agyc skeleton --source <file>`: AST signatures (Python, JS/TS, Go, Rust, C#) with bodies elided.
 - `get_bounded_slice` / `agyc pack --source <file> --contains <needle> --context 3`: Targeted slice with SHA-256 verification.
 - `get_symbol_subgraph` / `agyc subgraph --root . --symbol <name>`: Definitions and referencing files.
-- `open_token_dashboard`: Live interactive Antigravity MCP App dashboard showing token savings and readiness.
+- `open_token_dashboard`: Live interactive Antigravity MCP App dashboard showing token savings and 24/7 guard activity.
 - `agyc doctor`: Verify live MCP stdio, PreToolUse hook, rules, skills, and native plugin compliance.
 """
 
 
+class ConfigParseError(ValueError):
+    """Raised when an existing JSON/JSONC configuration file cannot be safely parsed."""
+
+
+def _strip_jsonc(raw: str) -> str:
+    """Strip // and /* */ comments outside JSON strings and remove trailing commas."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    in_string = False
+    escape = False
+
+    while i < n:
+        ch = raw[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+
+        # Single-line comment //
+        if ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            i += 2
+            while i < n and raw[i] not in ("\r", "\n"):
+                i += 1
+            continue
+
+        # Block comment /* ... */
+        if ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+
+        out.append(ch)
+        i += 1
+
+    no_comments = "".join(out)
+    # Remove trailing commas before } or ] (outside strings by scanning again if needed)
+    return re.sub(r",(\s*[}\]])", r"\1", no_comments)
+
+
 def build_server_entry(
     mode: str = "python",
-    python_bin: str = "python",
+    python_bin: str | None = None,
     project_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Build the MCP server entry dictionary for the chosen launch mode."""
     resolved_mode = mode.lower()
+    py_exe = python_bin or sys.executable
+
     if resolved_mode == "auto":
-        if shutil.which("agy-mcp-server"):
+        if resolve_installed_binary("agy-mcp-server"):
             resolved_mode = "tool"
         elif shutil.which("uv") and ((project_dir or Path.cwd()) / "pyproject.toml").is_file():
             resolved_mode = "uv"
@@ -118,18 +176,23 @@ def build_server_entry(
 
     if resolved_mode == "python":
         return {
-            "command": python_bin,
+            "command": py_exe,
             "args": ["-m", "antigravity_cheaper.agy_mcp_server"],
         }
 
     raise ValueError(f"Unsupported setup mode: '{mode}'. Expected one of: python, uv, tool, auto.")
 
 
-def build_hook_command(mode: str = "auto", python_bin: str = "python", project_dir: Path | None = None) -> str:
+def build_hook_command(
+    mode: str = "auto",
+    python_bin: str | None = None,
+    project_dir: Path | None = None,
+) -> str:
     """Build the PreToolUse hook shell command string for noise_sanitizer."""
     resolved = mode.lower()
+    py_exe = python_bin or sys.executable
     if resolved == "auto":
-        if shutil.which("agy-sanitize"):
+        if resolve_installed_binary("agy-sanitize"):
             resolved = "tool"
         elif shutil.which("uv") and ((project_dir or Path.cwd()) / "pyproject.toml").is_file():
             resolved = "uv"
@@ -141,39 +204,51 @@ def build_hook_command(mode: str = "auto", python_bin: str = "python", project_d
     if resolved == "uv":
         target_dir = str((project_dir or Path.cwd()).resolve())
         return f'uv run --directory "{target_dir}" python -m antigravity_cheaper.noise_sanitizer'
-    return f"{python_bin} -m antigravity_cheaper.noise_sanitizer"
+    return f"{_format_shell_command(py_exe)} -m antigravity_cheaper.noise_sanitizer"
 
 
-def get_default_config_locations() -> list[tuple[str, Path]]:
-    """Return standard candidates for MCP configuration files."""
+def get_default_config_locations(target: str = "antigravity") -> list[tuple[str, Path]]:
+    """Return standard candidates for MCP configuration files.
+
+    By default (`target='antigravity'`), returns ONLY Google Antigravity paths so
+    unrelated apps (Cursor, Claude Desktop) are never modified without explicit opt-in.
+    """
     home = Path.home()
     cwd = Path.cwd()
-    candidates = [
-        # 1. Antigravity 2.0 App & CLI Global (canonical)
+    norm_target = (target or "antigravity").lower()
+
+    antigravity_candidates = [
         ("Antigravity (Global ~/.gemini/config)", home / ".gemini" / "config" / "mcp_config.json"),
-        # 2. Antigravity IDE Legacy Global
         ("Antigravity IDE (Legacy Global)", home / ".gemini" / "antigravity" / "mcp_config.json"),
-        # 3. Antigravity Workspace
         ("Antigravity (Workspace .agents)", cwd / ".agents" / "mcp_config.json"),
         ("Antigravity (Workspace .gemini)", cwd / ".gemini" / "antigravity" / "mcp_config.json"),
-        # 4. Cursor
+    ]
+    cursor_candidates = [
         ("Cursor (Workspace)", cwd / ".cursor" / "mcp.json"),
         ("Cursor (Global)", home / ".cursor" / "mcp.json"),
     ]
 
-    # 5. Claude Desktop
+    claude_candidates: list[tuple[str, Path]] = []
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA")
         if appdata:
-            candidates.append(("Claude Desktop (Windows)", Path(appdata) / "Claude" / "claude_desktop_config.json"))
+            claude_candidates.append(("Claude Desktop (Windows)", Path(appdata) / "Claude" / "claude_desktop_config.json"))
     elif sys.platform == "darwin":
-        candidates.append(
+        claude_candidates.append(
             ("Claude Desktop (macOS)", home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json")
         )
     else:
-        candidates.append(("Claude Desktop (Linux)", home / ".config" / "Claude" / "claude_desktop_config.json"))
+        claude_candidates.append(("Claude Desktop (Linux)", home / ".config" / "Claude" / "claude_desktop_config.json"))
 
-    return candidates
+    if norm_target == "antigravity":
+        return antigravity_candidates
+    if norm_target == "cursor":
+        return cursor_candidates
+    if norm_target == "claude":
+        return claude_candidates
+    if norm_target == "all":
+        return antigravity_candidates + cursor_candidates + claude_candidates
+    raise ValueError(f"Unsupported setup target: '{target}'. Expected: antigravity, cursor, claude, all.")
 
 
 def _scope_root(scope: str, workspace_root: Path | None = None) -> Path:
@@ -182,40 +257,63 @@ def _scope_root(scope: str, workspace_root: Path | None = None) -> Path:
     return (workspace_root or Path.cwd()).resolve() / ".agents"
 
 
-def read_json_config(path: Path) -> dict[str, Any]:
-    """Read and parse a JSON config file safely."""
+def read_json_config(path: Path, *, strict: bool = True) -> dict[str, Any]:
+    """Read and parse a JSON/JSONC config file safely.
+
+    If the file exists and cannot be parsed (even after stripping JSONC comments and
+    trailing commas), raises ConfigParseError when `strict=True` so callers never
+    overwrite existing user configurations with an empty dict.
+    """
     if not path.exists():
         return {}
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception as e:
-        print(f"Warning: Could not parse {path}: {e}", file=sys.stderr)
+    raw = path.read_text(encoding="utf-8-sig")
+    if not raw.strip():
         return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        try:
+            data = json.loads(_strip_jsonc(raw))
+        except json.JSONDecodeError as exc:
+            if strict:
+                raise ConfigParseError(f"Malformed JSON in {path}: {exc}") from exc
+            print(f"Warning: Could not parse {path}: {exc}", file=sys.stderr)
+            return {}
+    if not isinstance(data, dict):
+        if strict:
+            raise ConfigParseError(f"Expected top-level JSON object in {path}, got {type(data).__name__}")
+        return {}
+    return data
 
 
-def write_json_config(path: Path, data: dict[str, Any], dry_run: bool = False) -> bool:
-    """Write data to a JSON file safely with formatting."""
+def write_json_config(path: Path, data: dict[str, Any], dry_run: bool = False, backup: bool = True) -> bool:
+    """Write JSON atomically via temp file + os.replace, saving a .bak copy if path already exists."""
     if dry_run:
         return True
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    if backup and path.is_file():
+        bak_path = path.with_name(f"{path.name}.bak")
+        shutil.copy2(path, bak_path)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp_path, path)
     return True
 
 
 def configure_mcp_file(
     path: Path,
-    python_bin: str = "python",
+    python_bin: str | None = None,
     remove: bool = False,
     dry_run: bool = False,
     mode: str = "python",
     project_dir: Path | None = None,
 ) -> tuple[bool, str]:
-    """Inject or remove agy-symbol-server in the specified config file."""
-    data = read_json_config(path)
+    """Inject or remove agy-symbol-server in the specified config file safely."""
+    try:
+        data = read_json_config(path, strict=True)
+    except ConfigParseError as exc:
+        return False, f"Refusing to overwrite {path}: {exc}"
+
     servers_key = "mcpServers"
     if servers_key not in data or not isinstance(data[servers_key], dict):
         data[servers_key] = {}
@@ -234,7 +332,8 @@ def configure_mcp_file(
 
     already_configured = servers.get(SERVER_NAME) == server_entry
     servers[SERVER_NAME] = server_entry
-    write_json_config(path, data, dry_run=dry_run)
+    if not already_configured:
+        write_json_config(path, data, dry_run=dry_run)
 
     if already_configured:
         return True, f"Already up-to-date in {path}"
@@ -245,13 +344,16 @@ def configure_mcp_file(
 def configure_hook_file(
     path: Path,
     mode: str = "auto",
-    python_bin: str = "python",
+    python_bin: str | None = None,
     project_dir: Path | None = None,
     remove: bool = False,
     dry_run: bool = False,
 ) -> tuple[bool, str]:
-    """Register or remove the Antigravity PreToolUse noise-sanitizer hook in hooks.json."""
-    data = read_json_config(path)
+    """Register or remove the Antigravity PreToolUse noise-sanitizer hook in hooks.json safely."""
+    try:
+        data = read_json_config(path, strict=True)
+    except ConfigParseError as exc:
+        return False, f"Refusing to overwrite {path}: {exc}"
 
     if remove:
         if HOOK_NAME in data:
@@ -289,7 +391,8 @@ def configure_hook_file(
     }
     already = data.get(HOOK_NAME) == hook_entry
     data[HOOK_NAME] = hook_entry
-    write_json_config(path, data, dry_run=dry_run)
+    if not already:
+        write_json_config(path, data, dry_run=dry_run)
     if already:
         return True, f"Hook already up-to-date in {path}"
     action = "Would register" if dry_run else "Successfully registered"
@@ -315,7 +418,9 @@ def install_rule_file(
         return True, f"Rule already up-to-date at {rule_path}"
     if not dry_run:
         rule_path.parent.mkdir(parents=True, exist_ok=True)
-        rule_path.write_text(DEFAULT_RULE_CONTENT, encoding="utf-8")
+        tmp = rule_path.with_name(f".{rule_path.name}.{os.getpid()}.tmp")
+        tmp.write_text(DEFAULT_RULE_CONTENT, encoding="utf-8")
+        os.replace(tmp, rule_path)
     return True, f"{'Would install' if dry_run else 'Installed'} rule at {rule_path}"
 
 
@@ -335,24 +440,26 @@ def install_skill_bundle(
             return True, f"{'Would remove' if dry_run else 'Removed'} skill {skill_dir}"
         return False, f"Skill not found at {skill_dir}"
 
-    # Prefer copying the repository's canonical SKILL.md if available
-    repo_skill = Path(__file__).resolve().parents[2] / ".agents" / "skills" / "token-guard" / "SKILL.md"
-    content = repo_skill.read_text(encoding="utf-8") if repo_skill.is_file() else DEFAULT_SKILL_CONTENT
+    bundle_skill = Path(__file__).resolve().parent / "_plugin_bundle" / "skills" / "token-guard" / "SKILL.md"
+    repo_skill = Path(__file__).resolve().parents[2] / "plugins" / "antigravity-cheaper" / "skills" / "token-guard" / "SKILL.md"
+    if bundle_skill.is_file():
+        content = bundle_skill.read_text(encoding="utf-8")
+    elif repo_skill.is_file():
+        content = repo_skill.read_text(encoding="utf-8")
+    else:
+        content = DEFAULT_SKILL_CONTENT
     if skill_md.is_file() and skill_md.read_text(encoding="utf-8") == content:
         return True, f"Skill already up-to-date at {skill_md}"
     if not dry_run:
         skill_dir.mkdir(parents=True, exist_ok=True)
-        skill_md.write_text(content, encoding="utf-8")
+        tmp = skill_md.with_name(f".{skill_md.name}.{os.getpid()}.tmp")
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, skill_md)
     return True, f"{'Would install' if dry_run else 'Installed'} skill at {skill_md}"
 
 
 def resolve_installed_binary(name: str) -> str | None:
-    """Resolve the absolute path to an installed Antigravity-Cheaper console script.
-
-    Prefers the currently executing Python environment's Scripts/bin directory so
-    installed configs work immediately inside already-running GUI apps (Antigravity,
-    Cursor, Claude Desktop) without waiting for shell PATH refreshes.
-    """
+    """Resolve the absolute path to an installed Antigravity-Cheaper console script."""
     candidates = (f"{name}.exe", name) if sys.platform == "win32" else (name,)
     search_dirs = [
         Path(sys.executable).resolve().parent,
@@ -376,15 +483,48 @@ def _format_shell_command(binary_path: str) -> str:
     return binary_path
 
 
-def _copy_resource_tree(src_node: Any, dest: Path) -> None:
-    """Recursively copy a pathlib.Path or importlib.resources Traversable tree."""
-    dest.mkdir(parents=True, exist_ok=True)
+def _collect_resource_files(src_node: Any, prefix: str = "") -> dict[str, bytes]:
+    """Collect relative POSIX file paths -> bytes from a Path or importlib Traversable."""
+    collected: dict[str, bytes] = {}
     for child in src_node.iterdir():
-        target = dest / child.name
+        rel = f"{prefix}/{child.name}" if prefix else child.name
         if child.is_dir():
-            _copy_resource_tree(child, target)
+            collected.update(_collect_resource_files(child, rel))
         elif child.is_file():
-            target.write_bytes(child.read_bytes())
+            collected[rel] = child.read_bytes()
+    return collected
+
+
+def _sync_bundle_tree(src_node: Any, dest: Path) -> None:
+    """Sync bundle files atomically into dest and prune obsolete files from older versions."""
+    expected = _collect_resource_files(src_node)
+    dest.mkdir(parents=True, exist_ok=True)
+
+    # Write/update all expected files atomically
+    for rel_posix, payload in expected.items():
+        target = dest / Path(rel_posix)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        tmp.write_bytes(payload)
+        os.replace(tmp, target)
+
+    # Prune stale files not in the new bundle (skipping .bak and ignoring Windows dir locks)
+    expected_paths = {(dest / Path(r)).resolve() for r in expected}
+    for existing in sorted(dest.rglob("*"), reverse=True):
+        if existing.is_file():
+            if existing.suffix == ".bak" or existing.name.endswith(".tmp"):
+                continue
+            if existing.resolve() not in expected_paths:
+                try:
+                    existing.unlink()
+                except OSError:
+                    pass
+        elif existing.is_dir():
+            try:
+                if not any(existing.iterdir()):
+                    existing.rmdir()
+            except OSError:
+                pass
 
 
 def _locate_plugin_bundle(source_plugin_dir: Path | None = None) -> Any | None:
@@ -392,7 +532,6 @@ def _locate_plugin_bundle(source_plugin_dir: Path | None = None) -> Any | None:
     if source_plugin_dir is not None:
         return source_plugin_dir if (source_plugin_dir / "plugin.json").is_file() else None
 
-    # 1. Packaged inside the installed Python wheel/sdist (works with zero `git clone`)
     try:
         bundled = importlib.resources.files("antigravity_cheaper").joinpath("_plugin_bundle")
         if bundled.joinpath("plugin.json").is_file():
@@ -400,7 +539,6 @@ def _locate_plugin_bundle(source_plugin_dir: Path | None = None) -> Any | None:
     except Exception:
         pass
 
-    # 2. Local repository checkout fallback
     for candidate in (
         Path(__file__).resolve().parents[2] / "plugins" / PLUGIN_NAME,
         Path.cwd() / "plugins" / PLUGIN_NAME,
@@ -418,13 +556,11 @@ def _patch_installed_plugin_binaries(plugin_dest: Path) -> tuple[str, str]:
 
     mcp_path = plugin_dest / "mcp_config.json"
     if mcp_path.is_file():
-        mcp_data = read_json_config(mcp_path)
+        mcp_data = read_json_config(mcp_path, strict=True)
         servers = mcp_data.setdefault("mcpServers", {})
         entry = servers.setdefault(SERVER_NAME, {})
         env = entry.setdefault("env", {})
         env.setdefault("PYTHONUNBUFFERED", "1")
-        # Remove legacy split-brain PLUGIN_DATA override so Plugin MCP, PreToolUse Hooks,
-        # `agyc ui`, and `agyc stats` all read and write the same unified telemetry store.
         if env.get("AGY_CHEAPER_DATA_DIR") == "${PLUGIN_DATA}":
             env.pop("AGY_CHEAPER_DATA_DIR", None)
         if mcp_bin:
@@ -435,13 +571,13 @@ def _patch_installed_plugin_binaries(plugin_dest: Path) -> tuple[str, str]:
             entry["command"] = sys.executable
             entry["args"] = ["-m", "antigravity_cheaper.agy_mcp_server"]
             mcp_label = f"{sys.executable} -m antigravity_cheaper.agy_mcp_server"
-        write_json_config(mcp_path, mcp_data)
+        write_json_config(mcp_path, mcp_data, backup=False)
     else:
         mcp_label = mcp_bin or "agy-mcp-server"
 
     hooks_path = plugin_dest / "hooks.json"
     if hooks_path.is_file():
-        hooks_data = read_json_config(hooks_path)
+        hooks_data = read_json_config(hooks_path, strict=True)
         hook_cmd = (
             _format_shell_command(hook_bin)
             if hook_bin
@@ -453,7 +589,7 @@ def _patch_installed_plugin_binaries(plugin_dest: Path) -> tuple[str, str]:
                 for h in matcher_item.get("hooks", []):
                     if isinstance(h, dict) and h.get("type") == "command":
                         h["command"] = hook_cmd
-            write_json_config(hooks_path, hooks_data)
+            write_json_config(hooks_path, hooks_data, backup=False)
         hook_label = hook_cmd
     else:
         hook_label = hook_bin or "agy-sanitize"
@@ -467,31 +603,39 @@ def deduplicate_global_standalone_configs(
 ) -> list[str]:
     """Remove duplicate standalone agy-symbol-server / noise-sanitizer entries when native plugin is active.
 
-    Preserves all unrelated user MCP servers and hooks untouched.
+    Preserves all unrelated user MCP servers and hooks untouched, and never touches malformed JSON files.
     """
     base = config_dir or (Path.home() / ".gemini" / "config")
     messages: list[str] = []
 
     mcp_path = base / "mcp_config.json"
     if mcp_path.is_file():
-        data = read_json_config(mcp_path)
-        servers = data.get("mcpServers")
-        if isinstance(servers, dict) and SERVER_NAME in servers:
-            if not dry_run:
-                del servers[SERVER_NAME]
-                write_json_config(mcp_path, data)
-            action = "Would remove" if dry_run else "Removed"
-            messages.append(f"{action} duplicate standalone '{SERVER_NAME}' from {mcp_path} (other servers preserved)")
+        try:
+            data = read_json_config(mcp_path, strict=True)
+        except ConfigParseError as exc:
+            messages.append(f"Skipped deduplication of {mcp_path} ({exc})")
+        else:
+            servers = data.get("mcpServers")
+            if isinstance(servers, dict) and SERVER_NAME in servers:
+                if not dry_run:
+                    del servers[SERVER_NAME]
+                    write_json_config(mcp_path, data)
+                action = "Would remove" if dry_run else "Removed"
+                messages.append(f"{action} duplicate standalone '{SERVER_NAME}' from {mcp_path} (other servers preserved)")
 
     hooks_path = base / "hooks.json"
     if hooks_path.is_file():
-        data = read_json_config(hooks_path)
-        if HOOK_NAME in data:
-            if not dry_run:
-                del data[HOOK_NAME]
-                write_json_config(hooks_path, data)
-            action = "Would remove" if dry_run else "Removed"
-            messages.append(f"{action} duplicate standalone hook '{HOOK_NAME}' from {hooks_path} (other hooks preserved)")
+        try:
+            data = read_json_config(hooks_path, strict=True)
+        except ConfigParseError as exc:
+            messages.append(f"Skipped deduplication of {hooks_path} ({exc})")
+        else:
+            if HOOK_NAME in data:
+                if not dry_run:
+                    del data[HOOK_NAME]
+                    write_json_config(hooks_path, data)
+                action = "Would remove" if dry_run else "Removed"
+                messages.append(f"{action} duplicate standalone hook '{HOOK_NAME}' from {hooks_path} (other hooks preserved)")
 
     return messages
 
@@ -503,7 +647,7 @@ def install_native_plugin(
     dry_run: bool = False,
     resolve_paths: bool = True,
 ) -> tuple[bool, str]:
-    """Install or remove the bundled native Antigravity plugin into ~/.gemini/config/plugins/."""
+    """Install, cleanly upgrade, or remove the bundled native Antigravity plugin."""
     plugins_base = target_plugins_dir or (Path.home() / ".gemini" / "config" / "plugins")
     dest = plugins_base / PLUGIN_NAME
 
@@ -522,13 +666,7 @@ def install_native_plugin(
         return False, "Native plugin bundle (`_plugin_bundle` / `plugins/antigravity-cheaper`) not found."
 
     if not dry_run:
-        plugins_base.mkdir(parents=True, exist_ok=True)
-        # Overwrite in-place (avoid shutil.rmtree) so upgrades succeed on Windows
-        # even while Antigravity holds an active directory watcher on the plugin folder.
-        if isinstance(src, Path):
-            shutil.copytree(src, dest, dirs_exist_ok=True)
-        else:
-            _copy_resource_tree(src, dest)
+        _sync_bundle_tree(src, dest)
         if resolve_paths:
             _patch_installed_plugin_binaries(dest)
     return True, f"{'Would install' if dry_run else 'Installed'} native Antigravity plugin to {dest}"
@@ -544,13 +682,7 @@ def run_autopilot_install(
     resolve_paths: bool = True,
     config_dir: Path | None = None,
 ) -> int:
-    """Zero-friction one-command installer (`agyc install` / `agyc uninstall`).
-
-    Default (global): installs the bundled native Antigravity plugin (MCP Server +
-    MCP App + PreToolUse Hook + AGENTS.md rule + token-guard skill) as a single
-    toggleable unit with resolved absolute executable paths, deduplicates legacy
-    standalone entries safely, and verifies 100% live readiness via `agyc doctor`.
-    """
+    """Zero-friction one-command installer (`agyc install` / `agyc uninstall`)."""
     prefix = "[DRY-RUN] " if dry_run else ""
     action_title = "Uninstall" if remove else "Autopilot Install"
     print(f"Antigravity-Cheaper {action_title} (v{__version__})")
@@ -559,9 +691,8 @@ def run_autopilot_install(
     resolved_root = (root_dir or Path.cwd()).resolve()
 
     if workspace_only:
-        mode = "auto"
         rc = run_setup(
-            mode=mode,
+            mode="auto",
             project_dir=resolved_root,
             with_hook=True,
             with_rule=True,
@@ -581,8 +712,8 @@ def run_autopilot_install(
             dry_run=dry_run,
             resolve_paths=resolve_paths,
         )
-        print(f"{'[OK]' if ok else '[--]'} Native Antigravity Plugin: {prefix}{msg}")
-        if not ok and not remove:
+        print(f"{'[OK]' if ok else '[ERR]'} Native Antigravity Plugin: {prefix}{msg}")
+        if not ok:
             return 1
 
         if not remove and deduplicate:
@@ -597,7 +728,6 @@ def run_autopilot_install(
             print("Antigravity-Cheaper plugin removed cleanly.")
         return 0
 
-    # End-to-end live verification via agyc doctor
     print("-" * 68)
     from . import agy_doctor
 
@@ -654,7 +784,7 @@ def install_main(argv: list[str] | None = None) -> int:
 
 def run_setup(
     target_path: Path | None = None,
-    python_bin: str = "python",
+    python_bin: str | None = None,
     remove: bool = False,
     dry_run: bool = False,
     mode: str = "python",
@@ -664,19 +794,19 @@ def run_setup(
     with_skill: bool = False,
     install_plugin: bool = False,
     scope: str = "workspace",
+    target: str = "antigravity",
 ) -> int:
     """Main setup routine detecting or applying MCP, Hook, Rule, Skill, and Plugin configs."""
     print(f"Antigravity-Cheaper Setup (v{__version__})")
     print("=" * 64)
 
     success_count = 0
+    failure_count = 0
     prefix = "[DRY-RUN] " if dry_run else ""
 
     if install_plugin:
         ok, msg = install_native_plugin(remove=remove, dry_run=dry_run)
-        print(f"{'[OK]' if ok else '[--]'} Native Plugin: {prefix}{msg}")
-        if ok:
-            success_count += 1
+        print(f"{'[OK]' if ok else '[ERR]'} Native Plugin: {prefix}{msg}")
         print("=" * 64)
         return 0 if ok else 1
 
@@ -686,7 +816,7 @@ def run_setup(
         base = _scope_root(scope, project_dir)
         targets = [(f"Antigravity ({scope})", base / "mcp_config.json")]
     else:
-        all_candidates = get_default_config_locations()
+        all_candidates = get_default_config_locations(target=target)
         existing = [c for c in all_candidates if c[1].exists() or c[1].parent.exists()]
         targets = existing if existing else [all_candidates[0]]
 
@@ -699,9 +829,11 @@ def run_setup(
             mode=mode,
             project_dir=project_dir,
         )
-        print(f"{'[OK]' if ok else '[--]'} {label}: {prefix}{msg}")
+        print(f"{'[OK]' if ok else '[ERR]'} {label}: {prefix}{msg}")
         if ok:
             success_count += 1
+        elif not remove:
+            failure_count += 1
 
     if with_hook:
         hook_path = _scope_root(scope, project_dir) / "hooks.json"
@@ -713,29 +845,38 @@ def run_setup(
             remove=remove,
             dry_run=dry_run,
         )
-        print(f"{'[OK]' if ok else '[--]'} PreToolUse Hook ({scope}): {prefix}{msg}")
+        print(f"{'[OK]' if ok else '[ERR]'} PreToolUse Hook ({scope}): {prefix}{msg}")
         if ok:
             success_count += 1
+        elif not remove:
+            failure_count += 1
 
     if with_rule:
         ok, msg = install_rule_file(scope=scope, workspace_root=project_dir, remove=remove, dry_run=dry_run)
-        print(f"{'[OK]' if ok else '[--]'} Token Rule ({scope}): {prefix}{msg}")
+        print(f"{'[OK]' if ok else '[ERR]'} Token Rule ({scope}): {prefix}{msg}")
         if ok:
             success_count += 1
+        elif not remove:
+            failure_count += 1
 
     if with_skill:
         ok, msg = install_skill_bundle(scope=scope, workspace_root=project_dir, remove=remove, dry_run=dry_run)
-        print(f"{'[OK]' if ok else '[--]'} Token Guard Skill ({scope}): {prefix}{msg}")
+        print(f"{'[OK]' if ok else '[ERR]'} Token Guard Skill ({scope}): {prefix}{msg}")
         if ok:
             success_count += 1
+        elif not remove:
+            failure_count += 1
 
     print("=" * 64)
+    if failure_count > 0:
+        print(f"Completed with {failure_count} error(s) and {success_count} success(es).", file=sys.stderr)
+        return 1
     if dry_run:
         print("Dry-run completed. No files were modified.")
     elif remove:
         print("Removal complete.")
     else:
-        print(f"Configured {success_count} target(s) [mode={mode}, scope={scope}].")
+        print(f"Configured {success_count} target(s) [mode={mode}, scope={scope}, target={target}].")
         print("Verify live Antigravity readiness with:  agyc doctor")
     return 0
 
@@ -746,6 +887,12 @@ def main(argv: list[str] | None = None) -> int:
         prog="agyc setup",
     )
     parser.add_argument("--path", type=Path, default=None, help="Explicit path to mcp_config.json or mcp.json.")
+    parser.add_argument(
+        "--target",
+        choices=["antigravity", "cursor", "claude", "all"],
+        default="antigravity",
+        help="Target application(s) when --path is omitted (default: antigravity).",
+    )
     parser.add_argument(
         "--mode",
         choices=["python", "uv", "tool", "auto"],
@@ -775,7 +922,11 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Project directory passed to 'uv run --directory' when using --mode uv (default: cwd).",
     )
-    parser.add_argument("--python", default="python", help="Python executable for python mode (default: 'python').")
+    parser.add_argument(
+        "--python",
+        default=None,
+        help="Python executable for python mode (default: current sys.executable).",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files.")
     parser.add_argument("--remove", action="store_true", help="Remove registered configuration.")
 
@@ -793,6 +944,7 @@ def main(argv: list[str] | None = None) -> int:
         with_skill=args.with_skill or args.install_all,
         install_plugin=args.install_plugin,
         scope=args.scope,
+        target=args.target,
     )
 
 

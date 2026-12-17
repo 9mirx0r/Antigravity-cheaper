@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Gemini Context Caching Advisor & Prefix Profiler.
+"""Gemini Context Caching Diagnostic & Prefix Profiler (agy_cache_advisor.py).
 
-Calculates the token volume of frozen prompt prefix invariants (project rules,
-AGENTS.md/GEMINI.md instructions, persistent memories, and PageRank RepoMap)
-and evaluates eligibility for Gemini context caching discounts.
+Estimates the token volume of static workspace files (AGENTS.md, GEMINI.md,
+.agents/rules/*.md), workspace memories, and the rendered PageRank RepoMap, and
+checks whether static prefix volume meets Gemini's implicit caching threshold.
+Note: Antigravity and Gemini control implicit caching server-side; this tool
+provides a local diagnostic estimate using official API reference rates.
 """
 
 from __future__ import annotations
@@ -16,22 +18,22 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .agy_pricing import (
+    FLASH_INPUT_USD_PER_M,
+    GEMINI_CACHE_DISCOUNT_PERCENT,
+    GEMINI_CACHE_THRESHOLD_FLASH,
+    PRICING_SOURCE_URL,
+    PRICING_VERIFIED_DATE,
+    estimate_tokens,
+)
+from .agy_repomap import RepoMapGraph
 
-GEMINI_CACHE_THRESHOLD = 2048  # Minimum prefix tokens required to trigger implicit cache discount
-CACHE_DISCOUNT_PERCENT = 90.0  # Gemini 2.5/3.x/4.x cached token discount (10% of base rate)
-
-
-def estimate_tokens(text: str) -> int:
-    """Estimate tokens using standard 4-char heuristic with whitespace weighting."""
-    if not text:
-        return 0
-    words = len(text.split())
-    chars = len(text)
-    return max(int(words * 1.33), (chars + 3) // 4)
+GEMINI_CACHE_THRESHOLD = GEMINI_CACHE_THRESHOLD_FLASH
+CACHE_DISCOUNT_PERCENT = GEMINI_CACHE_DISCOUNT_PERCENT
 
 
 def scan_invariant_files(root_dir: Path) -> list[tuple[str, int]]:
-    """Scan and estimate token volume of always-loaded invariant / rule files."""
+    """Scan and estimate token volume of always-loaded workspace rule files."""
     candidates = [
         "AGENTS.md",
         "GEMINI.md",
@@ -54,7 +56,6 @@ def scan_invariant_files(root_dir: Path) -> list[tuple[str, int]]:
             except Exception:
                 pass
 
-    # Scan .agents/rules/*.md (Antigravity workspace rules)
     rules_dir = root_dir / ".agents" / "rules"
     if rules_dir.exists() and rules_dir.is_dir():
         for rf in sorted(rules_dir.glob("*.md")):
@@ -72,16 +73,20 @@ def scan_invariant_files(root_dir: Path) -> list[tuple[str, int]]:
 
 
 def get_memory_token_count(root_dir: Path) -> tuple[int, int]:
-    """Query .local/memory.db for total entries and token volume."""
+    """Query .local/memory.db for entries scoped to this workspace project (or 'default')."""
     db_path = root_dir / ".local" / "memory.db"
     if not db_path.exists():
         return 0, 0
 
+    project_name = root_dir.resolve().name
     try:
         conn = sqlite3.connect(str(db_path))
         try:
             cur = conn.cursor()
-            cur.execute("SELECT content FROM memories")
+            cur.execute(
+                "SELECT content FROM memories WHERE project = ? OR project = 'default'",
+                (project_name,),
+            )
             rows = cur.fetchall()
         finally:
             conn.close()
@@ -91,43 +96,71 @@ def get_memory_token_count(root_dir: Path) -> tuple[int, int]:
         return 0, 0
 
 
+def _measure_repomap_tokens(root_dir: Path, repomap_budget: int) -> int:
+    """Measure the actual rendered RepoMap token size (capped by repomap_budget) rather than assuming full budget."""
+    if repomap_budget <= 0:
+        return 0
+    try:
+        graph = RepoMapGraph(root_dir)
+        graph.scan()
+        if not graph.files:
+            return 0
+        rendered = graph.render_map(budget_tokens=repomap_budget)
+        return min(repomap_budget, estimate_tokens(rendered))
+    except Exception:
+        return 0
+
+
 def analyze_prefix(root_dir: Path, repomap_budget: int = 1200) -> dict[str, Any]:
-    """Run a complete context caching analysis over the workspace."""
-    invariants = scan_invariant_files(root_dir)
+    """Run a local context caching diagnostic over the workspace."""
+    resolved = root_dir.resolve()
+    invariants = scan_invariant_files(resolved)
     invariants_tokens = sum(tok for _, tok in invariants)
+    memory_entries, memory_tokens = get_memory_token_count(resolved)
+    repomap_actual_tokens = _measure_repomap_tokens(resolved, repomap_budget)
 
-    memory_entries, memory_tokens = get_memory_token_count(root_dir)
-
-    total_prefix_tokens = invariants_tokens + memory_tokens + repomap_budget
+    total_prefix_tokens = invariants_tokens + memory_tokens + repomap_actual_tokens
     is_eligible = total_prefix_tokens >= GEMINI_CACHE_THRESHOLD
     deficit = max(0, GEMINI_CACHE_THRESHOLD - total_prefix_tokens)
 
-    # 10-turn cost projection (reference Flash input rate $0.15 / 1M uncached, 90% cache discount)
-    base_rate_per_million = 0.15
-    uncached_10turn_cost = 10 * (total_prefix_tokens / 1_000_000) * base_rate_per_million
-    cached_10turn_cost = (1 * (total_prefix_tokens / 1_000_000) * base_rate_per_million) + (
-        9 * (total_prefix_tokens / 1_000_000) * (base_rate_per_million * 0.10)
+    # 10-turn illustrative API estimate using official Gemini 2.5 Flash input rate
+    base_rate_per_million = FLASH_INPUT_USD_PER_M
+    cached_multiplier = (100.0 - CACHE_DISCOUNT_PERCENT) / 100.0
+    uncached_10turn_cost = 10 * (total_prefix_tokens / 1_000_000.0) * base_rate_per_million
+    cached_10turn_cost = (1 * (total_prefix_tokens / 1_000_000.0) * base_rate_per_million) + (
+        9 * (total_prefix_tokens / 1_000_000.0) * (base_rate_per_million * cached_multiplier)
     )
     dollar_savings = max(0.0, uncached_10turn_cost - cached_10turn_cost)
+    effective_discount_pct = (
+        round((dollar_savings / uncached_10turn_cost) * 100.0, 1) if uncached_10turn_cost > 0 else 0.0
+    )
 
     return {
-        "root_dir": str(root_dir),
+        "root_dir": str(resolved),
         "threshold": GEMINI_CACHE_THRESHOLD,
         "total_prefix_tokens": total_prefix_tokens,
         "is_eligible": is_eligible,
         "deficit": deficit,
         "discount_percent": CACHE_DISCOUNT_PERCENT,
+        "pricing_reference": {
+            "model": "gemini-2.5-flash",
+            "input_usd_per_m": base_rate_per_million,
+            "source_url": PRICING_SOURCE_URL,
+            "verified_date": PRICING_VERIFIED_DATE,
+        },
         "components": {
             "invariants_tokens": invariants_tokens,
             "invariants_files": invariants,
             "memory_entries": memory_entries,
             "memory_tokens": memory_tokens,
             "repomap_budget": repomap_budget,
+            "repomap_actual_tokens": repomap_actual_tokens,
         },
         "projections": {
             "uncached_10turn_cost": round(uncached_10turn_cost, 6),
             "cached_10turn_cost": round(cached_10turn_cost, 6),
             "dollar_savings_10turns": round(dollar_savings, 6),
+            "effective_discount_percent": effective_discount_pct,
         },
     }
 
@@ -141,49 +174,52 @@ def format_card(analysis: dict[str, Any]) -> str:
     bar_len = 25
     filled = min(bar_len, int((tot / thresh) * bar_len)) if thresh > 0 else bar_len
     bar = "=" * filled + "-" * (bar_len - filled)
+    eff_pct = analysis["projections"]["effective_discount_percent"]
+    ref = analysis["pricing_reference"]
 
     lines = [
         "=" * 64,
-        f"  GEMINI CONTEXT CACHING PROFILER & ADVISOR (v{__version__})",
+        f"  GEMINI CONTEXT CACHING DIAGNOSTIC (v{__version__})",
         "=" * 64,
-        f"  Target Threshold:       {thresh:,} tokens (Gemini 2.5 / 3.x / 4.x)",
-        f"  Current Prefix Volume:  {tot:,} tokens [{bar}] {pct}%",
+        f"  Reference Threshold:    {thresh:,} tokens (Gemini 2.5 Flash; 4,096 for Pro)",
+        f"  Measured Prefix Volume: {tot:,} tokens [{bar}] {pct}%",
     ]
 
     if eligible:
-        lines.append("  Cache Status:           [ACTIVE] ELIGIBLE FOR 90% DISCOUNT")
+        lines.append(f"  Static Prefix Status:   [ABOVE THRESHOLD] Eligible for up to {CACHE_DISCOUNT_PERCENT:.0f}% API cache discount")
     else:
-        lines.append(f"  Cache Status:           [BELOW THRESHOLD] Needs {analysis['deficit']} more tokens")
+        lines.append(f"  Static Prefix Status:   [BELOW THRESHOLD] Needs {analysis['deficit']:,} more static tokens")
 
     lines.append("-" * 64)
     lines.append("  Breakdown:")
-    lines.append(f"    - PageRank RepoMap:    {analysis['components']['repomap_budget']:,} tokens (budget)")
     lines.append(
-        f"    - Persistent Memory:    {analysis['components']['memory_tokens']:,} tokens ({analysis['components']['memory_entries']} records)"
+        f"    - PageRank RepoMap:    {analysis['components']['repomap_actual_tokens']:,} tokens "
+        f"(budget: {analysis['components']['repomap_budget']:,})"
     )
-    lines.append(f"    - System Invariants:    {analysis['components']['invariants_tokens']:,} tokens")
+    lines.append(
+        f"    - Workspace Memory:    {analysis['components']['memory_tokens']:,} tokens "
+        f"({analysis['components']['memory_entries']} records)"
+    )
+    lines.append(f"    - Workspace Rules:     {analysis['components']['invariants_tokens']:,} tokens")
     for fpath, ftoks in analysis["components"]["invariants_files"]:
         lines.append(f"        * {fpath}: {ftoks:,} tokens")
 
     lines.append("-" * 64)
-    lines.append("  10-Turn Financial Projection (Flash Reference Rate):")
+    lines.append(f"  Illustrative 10-Turn API Estimate ({ref['model']} @ ${ref['input_usd_per_m']:.2f}/1M):")
     lines.append(f"    - Without Caching:     ${analysis['projections']['uncached_10turn_cost']:.6f}")
-    lines.append(f"    - With Prefix Lock:    ${analysis['projections']['cached_10turn_cost']:.6f}")
+    lines.append(f"    - With 90% Cache Hit:  ${analysis['projections']['cached_10turn_cost']:.6f}")
     if eligible:
-        lines.append(f"    - Net Session Savings: ${analysis['projections']['dollar_savings_10turns']:.6f} (-81.0% effective)")
+        lines.append(
+            f"    - Est. API Delta:      ${analysis['projections']['dollar_savings_10turns']:.6f} (-{eff_pct:.1f}% effective)"
+        )
     else:
-        lines.append(f"    - Potential Savings:   ${analysis['projections']['dollar_savings_10turns']:.6f} (once threshold is met)")
+        lines.append(
+            f"    - Potential API Delta: ${analysis['projections']['dollar_savings_10turns']:.6f} (once threshold is met)"
+        )
 
     lines.append("=" * 64)
-    if eligible:
-        lines.append("  Recommendation:")
-        lines.append("    Your frozen prefix qualifies for Gemini Context Caching.")
-        lines.append("    Lock the Merkle prefix with:  agyc lock build --root . --out .prefix_lock.json")
-    else:
-        lines.append("  Recommendation:")
-        lines.append(f"    Add {analysis['deficit']} tokens of invariant rules or increase RepoMap budget:")
-        lines.append("    Example:  agyc map --root . --budget 1500")
-        lines.append("    Example:  agyc memory save --key invariants/rules --title 'Rules' --content '...'")
+    lines.append("  Note: Server-side implicit caching is controlled by Gemini/Antigravity.")
+    lines.append("  Keep rules/skills stable between turns to avoid cache invalidation.")
     lines.append("=" * 64)
 
     return "\n".join(lines)
@@ -191,7 +227,7 @@ def format_card(analysis: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Analyze context caching eligibility and financial savings for Gemini.",
+        description="Local diagnostic for static workspace prefix volume and Gemini caching threshold.",
         prog="agyc cache",
     )
     parser.add_argument(
@@ -204,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
         "--budget",
         type=int,
         default=1200,
-        help="RepoMap token budget to include in prefix (default: 1200).",
+        help="RepoMap token budget cap (default: 1200).",
     )
     parser.add_argument(
         "--json",

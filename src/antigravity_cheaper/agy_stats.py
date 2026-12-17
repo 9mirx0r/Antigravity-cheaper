@@ -85,10 +85,9 @@ def collect_stats(root_dir: Path) -> dict[str, Any]:
     # 4. Cache advisor check
     cache_analysis = agy_cache_advisor.analyze_prefix(root_dir)
 
-    # 5. Ledger Telemetry
+    # 5. Ledger Telemetry (strictly user workspace ledger — never dev benchmark fixtures)
     ledger_candidates = [
         root_dir / ".local" / "ledger.jsonl",
-        root_dir / "benchmarks" / "data" / "benchmark_usage.jsonl",
     ]
     ledger_summary = None
     ledger_file_used = None
@@ -183,11 +182,14 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     else:
         lines.append("  Telemetry Ledger: [NO DATA] Run benchmarks or 'agyc ledger' to record telemetry")
 
-    # Live 24/7 Guard & MCP Savings
+    # Live 24/7 Guard & MCP Savings (honestly separated: measured vs estimated)
     mcp = stats.get("mcp_savings") or {}
     guard = mcp.get("guard") or {}
     lines.append("-" * 66)
     ev_total = int(guard.get("events_total", 0))
+    real_conv = int(mcp.get("real_conversation_events", guard.get("real_conversation_events", 0)))
+    measured_saved = int(mcp.get("measured_tokens_saved", 0))
+    estimated_saved = int(mcp.get("estimated_tokens_saved", 0))
     total_saved = int(mcp.get("total_tokens_saved", mcp.get("tokens_saved", 0)))
     overall_pct = float(mcp.get("overall_reduction_pct", mcp.get("reduction_pct", 0.0)))
     last_ago = mcp.get("last_activity_ago", "never")
@@ -195,7 +197,12 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     proj_suffix = f" in {last_proj}" if last_proj else ""
     projects = guard.get("projects_seen") or {}
 
-    guard_badge = "[PROTECTING 24/7]" if (ev_total > 0 or mcp.get("calls_total", 0) > 0) else "[READY]"
+    if real_conv > 0:
+        guard_badge = "[ACTIVE IN ANTIGRAVITY]"
+    elif ev_total > 0 or mcp.get("calls_total", 0) > 0:
+        guard_badge = "[ACTIVE (LOCAL)]"
+    else:
+        guard_badge = "[ARMED / READY]"
     lines.append(
         f"  24/7 Token Guard: {guard_badge} Last activity: {last_ago}{proj_suffix} "
         f"({len(projects)} project(s))"
@@ -203,7 +210,7 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     if ev_total > 0:
         lines.append(
             f"    - File Reads:   {guard.get('reads_checked', 0):,} checked | "
-            f"{guard.get('bounded_reads', 0):,} sliced | {guard.get('large_reads_guarded', 0)} blind dumps blocked"
+            f"{guard.get('bounded_reads', 0):,} sliced | {guard.get('large_reads_guarded', 0)} blocked"
         )
         lines.append(
             f"    - Commands:     {guard.get('commands_checked', 0):,} checked | "
@@ -212,12 +219,16 @@ def format_dashboard(stats: dict[str, Any]) -> str:
 
     if mcp.get("calls_total", 0) > 0 or total_saved > 0:
         lines.append(
-            f"  Live MCP Savings: {total_saved:,} tokens saved ({overall_pct:.1f}% reduction) | "
-            f"{mcp.get('calls_total', 0):,} code-map lookups"
+            f"  Live MCP Savings: {total_saved:,} tokens saved ({overall_pct:.1f}% vs full reads) | "
+            f"{mcp.get('calls_total', 0):,} MCP lookups"
         )
         lines.append(
-            f"    - Est. Saved:   ${mcp.get('estimated_usd_saved_pro', 0.0):.4f} (Pro) | "
-            f"${mcp.get('estimated_usd_saved_flash', 0.0):.4f} (Flash)"
+            f"    - Breakdown:    {measured_saved:,} measured (sliced reads) + "
+            f"{estimated_saved:,} estimated (MCP/shell)"
+        )
+        lines.append(
+            f"    - API Ref Est.: ${mcp.get('estimated_usd_saved_pro', 0.0):.4f} (2.5 Pro) | "
+            f"${mcp.get('estimated_usd_saved_flash', 0.0):.4f} (2.5 Flash)"
         )
     else:
         lines.append("  Live MCP Savings: [READY] Counts live automatically on your next file read or command")

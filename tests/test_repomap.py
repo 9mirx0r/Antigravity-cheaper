@@ -1,20 +1,12 @@
 #!/usr/bin/env python3
 """Unit tests for agy_repomap.py."""
 
-import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-import sys
-from pathlib import Path
-
-# Add scripts directory to sys.path
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
-
-from agy_repomap import (
+from antigravity_cheaper.agy_repomap import (
     RepoMapGraph,
     estimate_tokens,
     extract_python_symbols,

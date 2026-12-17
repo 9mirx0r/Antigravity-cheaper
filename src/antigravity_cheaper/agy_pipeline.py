@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Dual-Model Cognitive Scaffolding Pipeline (agy_pipeline.py).
+"""JSON Workflow State Machine for 3-Stage Coding Checklists (agy_pipeline.py) [Experimental].
 
-Implements an autonomous 3-stage agentic workflow:
-  Stage 1: ARCHITECT (Planner & Disambiguator)
-  Stage 2: IMPLEMENTER (Surgical TDD Coder)
-  Stage 3: GATEKEEPER CRITIC (Read-Only Evaluator)
+Tracks stage transitions in a local JSON state file (does not invoke any LLM directly):
+  Stage 1: ARCHITECT (Records spec & target files)
+  Stage 2: IMPLEMENTER (Records touched files & test pass/fail receipt)
+  Stage 3: CRITIC (Evaluates SHIP / FIX_FIRST / RETHINK with separate retry limits)
 
-Eliminates reasoning token loops, resolves ambiguity proactively,
-and guarantees quality through clean-context gatekeeping.
+Enforces that SHIP cannot be granted when `tests_passed` is False.
 """
 
 from __future__ import annotations
@@ -78,6 +77,8 @@ class PipelineState:
         self.workspace_root = str(Path(workspace_root).resolve()).replace("\\", "/")
         self.stage = STAGE_ARCHITECT
         self.iteration = 1
+        self.fix_iterations = 0
+        self.rethink_iterations = 0
         self.max_iterations = 3
         self.spec: dict[str, Any] | None = None
         self.swarm_manifests: list[dict[str, Any]] = []
@@ -91,6 +92,8 @@ class PipelineState:
             "workspace_root": self.workspace_root,
             "stage": self.stage,
             "iteration": self.iteration,
+            "fix_iterations": self.fix_iterations,
+            "rethink_iterations": self.rethink_iterations,
             "max_iterations": self.max_iterations,
             "spec": self.spec,
             "swarm_manifests": self.swarm_manifests,
@@ -107,6 +110,8 @@ class PipelineState:
         )
         obj.stage = data.get("stage", STAGE_ARCHITECT)
         obj.iteration = data.get("iteration", 1)
+        obj.fix_iterations = data.get("fix_iterations", 0)
+        obj.rethink_iterations = data.get("rethink_iterations", 0)
         obj.max_iterations = data.get("max_iterations", 3)
         obj.spec = data.get("spec")
         obj.swarm_manifests = data.get("swarm_manifests", [])
@@ -197,6 +202,14 @@ class CognitivePipeline:
         self.state.critique_history.append(critique_entry)
 
         if verdict == VERDICT_SHIP:
+            receipt = self.state.implementation_receipt or {}
+            if not receipt.get("tests_passed", False):
+                self.state.stage = STAGE_IMPLEMENTER
+                self.state.save(self.state_file)
+                return (
+                    "BLOCKED_TESTS_FAILED",
+                    "Cannot grant SHIP verdict while implementation_receipt.tests_passed is False. Fix tests first.",
+                )
             self.state.stage = "COMPLETED"
             self.state.save(self.state_file)
             distill_msg = ""
@@ -208,28 +221,28 @@ class CognitivePipeline:
             return "SUCCESS", f"Task {self.state.task_id} approved for shipment!{distill_msg}"
 
         elif verdict == VERDICT_FIX_FIRST:
-            if self.state.iteration >= self.state.max_iterations:
+            self.state.fix_iterations += 1
+            if self.state.fix_iterations >= self.state.max_iterations:
                 self.state.stage = "FAILED"
                 self.state.save(self.state_file)
                 return (
                     "CIRCUIT_BREAKER",
-                    f"Max retry iterations ({self.state.max_iterations}) exceeded.",
+                    f"Max FIX_FIRST retry iterations ({self.state.max_iterations}) exceeded.",
                 )
-            # Cycle back to Implementer with feedback
             self.state.iteration += 1
             self.state.stage = STAGE_IMPLEMENTER
             self.state.save(self.state_file)
             return "RETRY_IMPLEMENTER", f"Feedback routed to Implementer: {feedback}"
 
         elif verdict == VERDICT_RETHINK:
-            if self.state.iteration >= self.state.max_iterations:
+            self.state.rethink_iterations += 1
+            if self.state.rethink_iterations >= self.state.max_iterations:
                 self.state.stage = "FAILED"
                 self.state.save(self.state_file)
                 return (
                     "CIRCUIT_BREAKER",
-                    f"Max retry iterations ({self.state.max_iterations}) exceeded.",
+                    f"Max RETHINK iterations ({self.state.max_iterations}) exceeded.",
                 )
-            # Cycle back to Architect
             self.state.iteration += 1
             self.state.stage = STAGE_ARCHITECT
             self.state.save(self.state_file)

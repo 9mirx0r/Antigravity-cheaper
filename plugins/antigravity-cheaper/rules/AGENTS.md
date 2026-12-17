@@ -1,6 +1,6 @@
 # Context Discipline & Token Efficiency
 
-Enforced while the **Token Guard & Symbol Server** plugin is active to preserve context window capacity, maximize Gemini Context Caching, and eliminate quadratic ($O(N^2)$) token growth.
+Enforced while the **Token Guard & Symbol Server** plugin is active to preserve context window capacity, keep prompt prefixes stable, and prevent unnecessary token growth.
 
 ## 1. Progressive Symbol Navigation
 - Never dump large source files (>250 lines) without explicit `StartLine`/`EndLine` (enforced 24/7 by the `read_file` PreToolUse guard).

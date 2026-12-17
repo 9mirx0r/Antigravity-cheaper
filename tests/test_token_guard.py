@@ -20,20 +20,13 @@ import time
 import unittest
 from pathlib import Path
 
-# Add scripts directory to sys.path
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
+from antigravity_cheaper import agy_ast, agy_capsule, agy_handoff, agy_ledger, agy_pack, noise_sanitizer
 
-import agy_ast
-import agy_capsule
-import agy_ledger
-import agy_pack
-import agy_handoff
-
-# Add workspace .agents/scripts to sys.path for noise_sanitizer
-AGENTS_SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "scripts"
-sys.path.insert(0, str(AGENTS_SCRIPTS_DIR))
-import noise_sanitizer
+SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+_SUBPROCESS_ENV = {
+    **os.environ,
+    "PYTHONPATH": str(SRC_DIR) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+}
 
 
 class TestAgyAst(unittest.TestCase):
@@ -216,7 +209,7 @@ export const validateToken = (t: string): boolean => {
             res = subprocess.run(
                 [
                     sys.executable,
-                    str(SCRIPTS_DIR / "agy_ast.py"),
+                    "-m", "antigravity_cheaper.agy_ast",
                     "skeleton",
                     "--source",
                     str(src_file),
@@ -234,7 +227,7 @@ export const validateToken = (t: string): boolean => {
             res_sym = subprocess.run(
                 [
                     sys.executable,
-                    str(SCRIPTS_DIR / "agy_ast.py"),
+                    "-m", "antigravity_cheaper.agy_ast",
                     "symbols",
                     "--source",
                     str(src_file),
@@ -282,7 +275,7 @@ class TestAgyPack(unittest.TestCase):
             for i in range(6, 80):
                 if i in (15, 25, 35):
                     # Duplicate failure message across different lines
-                    lines.append(f"FAILURE: SocketTimeoutException in test_fetch")
+                    lines.append("FAILURE: SocketTimeoutException in test_fetch")
                 elif i == 45:
                     # Unique failure
                     lines.append("AssertionError: expected 200 but got 500")
@@ -366,7 +359,7 @@ class TestAgyPack(unittest.TestCase):
             res_pack = subprocess.run(
                 [
                     sys.executable,
-                    str(SCRIPTS_DIR / "agy_pack.py"),
+                    "-m", "antigravity_cheaper.agy_pack",
                     "pack",
                     "--source",
                     str(src_file),
@@ -385,7 +378,7 @@ class TestAgyPack(unittest.TestCase):
             res_exp = subprocess.run(
                 [
                     sys.executable,
-                    str(SCRIPTS_DIR / "agy_pack.py"),
+                    "-m", "antigravity_cheaper.agy_pack",
                     "expand",
                     "--pack",
                     str(pack_file_path),
@@ -519,7 +512,7 @@ class TestAgyCapsule(unittest.TestCase):
             # Seal CLI
             seal_cmd = [
                 sys.executable,
-                str(SCRIPTS_DIR / "agy_capsule.py"),
+                "-m", "antigravity_cheaper.agy_capsule",
                 "seal",
                 "--claim",
                 "CLI seal test",
@@ -530,20 +523,20 @@ class TestAgyCapsule(unittest.TestCase):
                 "--out",
                 str(cap_file),
             ]
-            res_seal = subprocess.run(seal_cmd, capture_output=True, text=True)
+            res_seal = subprocess.run(seal_cmd, capture_output=True, text=True, env=_SUBPROCESS_ENV)
             self.assertEqual(res_seal.returncode, 0)
             self.assertTrue(cap_file.exists())
 
             # Status CLI match -> exit code 0
             status_cmd = [
                 sys.executable,
-                str(SCRIPTS_DIR / "agy_capsule.py"),
+                "-m", "antigravity_cheaper.agy_capsule",
                 "status",
                 "--capsule",
                 str(cap_file),
                 "--json",
             ]
-            res_status = subprocess.run(status_cmd, capture_output=True, text=True)
+            res_status = subprocess.run(status_cmd, capture_output=True, text=True, env=_SUBPROCESS_ENV)
             self.assertEqual(res_status.returncode, 0)
             stat_json = json.loads(res_status.stdout)
             self.assertEqual(stat_json["status"], "dependencies_match")
@@ -556,7 +549,7 @@ class TestAgyLedger(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             ledger_file = Path(tmp_dir) / "test_ledger.jsonl"
 
-            rec = agy_ledger.record_telemetry(
+            agy_ledger.record_telemetry(
                 task_id="task-100",
                 variant="token-guard",
                 model="gemini-1.5-pro",
@@ -722,7 +715,7 @@ class TestAgyLedger(unittest.TestCase):
             # CLI record
             rec_cmd = [
                 sys.executable,
-                str(SCRIPTS_DIR / "agy_ledger.py"),
+                "-m", "antigravity_cheaper.agy_ledger",
                 "record",
                 "--task-id",
                 "cli-001",
@@ -751,20 +744,20 @@ class TestAgyLedger(unittest.TestCase):
                 "--ledger",
                 str(ledger_path),
             ]
-            res_rec = subprocess.run(rec_cmd, capture_output=True, text=True)
+            res_rec = subprocess.run(rec_cmd, capture_output=True, text=True, env=_SUBPROCESS_ENV)
             self.assertEqual(res_rec.returncode, 0)
             self.assertTrue(ledger_path.exists())
 
             # CLI summary JSON
             sum_cmd = [
                 sys.executable,
-                str(SCRIPTS_DIR / "agy_ledger.py"),
+                "-m", "antigravity_cheaper.agy_ledger",
                 "summary",
                 "--ledger",
                 str(ledger_path),
                 "--json",
             ]
-            res_sum = subprocess.run(sum_cmd, capture_output=True, text=True)
+            res_sum = subprocess.run(sum_cmd, capture_output=True, text=True, env=_SUBPROCESS_ENV)
             self.assertEqual(res_sum.returncode, 0)
             sum_data = json.loads(res_sum.stdout)
             self.assertIn("cli-test", sum_data["variants"])
@@ -824,14 +817,14 @@ class TestAgyHandoff(unittest.TestCase):
             file_path.write_text("Hello from handoff CLI", encoding="utf-8")
             cmd = [
                 sys.executable,
-                str(SCRIPTS_DIR / "agy_handoff.py"),
+                "-m", "antigravity_cheaper.agy_handoff",
                 "prepare",
                 "--source",
                 str(file_path),
                 "--full-limit",
                 "500",
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True)
+            res = subprocess.run(cmd, capture_output=True, text=True, env=_SUBPROCESS_ENV)
             self.assertEqual(res.returncode, 0)
             data = json.loads(res.stdout)
             self.assertEqual(data["route"], "full")

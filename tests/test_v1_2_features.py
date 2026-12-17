@@ -263,9 +263,9 @@ class TestV12Features(unittest.TestCase):
         self.assertGreater(summary["overall_reduction_pct"], 50.0)
         self.assertGreater(summary["estimated_usd_saved_pro"], 0)
 
-        # 5. Reset via open_token_dashboard(reset_stats=True) clears all counters cleanly
+        # 5. Reset via app-only reset_token_dashboard clears all counters cleanly
         _, sc_reset = agy_mcp_server.execute_tool_with_structured(
-            "open_token_dashboard", {"root_dir": str(proj_dir), "reset_stats": True}
+            "reset_token_dashboard", {"root_dir": str(proj_dir)}
         )
         assert sc_reset is not None
         self.assertEqual(sc_reset["mcp_savings"]["total_tokens_saved"], 0)

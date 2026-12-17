@@ -255,6 +255,21 @@ def build_textual_app(root_dir: Path):
             super().__init__()
             self.workspace_root = workspace_root.resolve()
             self._last_doctor_report: dict[str, Any] | None = None
+            self._reset_armed = False
+            self._remove_armed = False
+
+        def _default_lab_file(self) -> str:
+            """Find a real source file in the current workspace instead of hardcoding repo paths."""
+            exts = (".py", ".ts", ".tsx", ".js", ".cs", ".go", ".rs")
+            for ext in exts:
+                for cand in sorted(self.workspace_root.glob(f"**/*{ext}")):
+                    if any(p.startswith(".") or p in ("node_modules", "__pycache__", "dist", "build", "venv") for p in cand.parts):
+                        continue
+                    try:
+                        return cand.relative_to(self.workspace_root).as_posix()
+                    except ValueError:
+                        return str(cand)
+            return "uv run pytest -v tests/"
 
         def compose(self) -> ComposeResult:
             yield Header(show_clock=True)
@@ -334,8 +349,8 @@ def build_textual_app(root_dir: Path):
                 with TabPane("4. Live Lab", id="tab-lab"):
                     yield Label("Target source file (for AST) or shell command (for Hook simulator):", classes="kpi-title")
                     yield Input(
-                        value="src/antigravity_cheaper/agy_mcp_server.py",
-                        placeholder="Relative file path or shell command (e.g., uv run pytest tests/)",
+                        value=self._default_lab_file(),
+                        placeholder="Relative file path or shell command (e.g., pytest -v tests/)",
                         id="lab-input",
                     )
                     with Horizontal(classes="toolbar"):
@@ -355,22 +370,35 @@ def build_textual_app(root_dir: Path):
             doc_table.add_columns("Status", "Check", "Latency", "Summary")
             doc_table.cursor_type = "row"
 
-            self.refresh_overview()
-            self.run_doctor_worker()
+            # Load overview stats asynchronously (never run Doctor automatically on startup)
+            self.refresh_overview_worker()
+
+        def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+            if event.pane.id == "tab-doctor" and self._last_doctor_report is None:
+                self.run_doctor_worker()
 
         def action_switch_tab(self, tab_id: str) -> None:
             self.query_one("#tabs", TabbedContent).active = tab_id
+            if tab_id == "tab-doctor" and self._last_doctor_report is None:
+                self.run_doctor_worker()
 
         def action_refresh_all(self) -> None:
-            self.refresh_overview()
-            self.run_doctor_worker()
+            self.refresh_overview_worker()
 
         def action_trigger_doctor(self) -> None:
             self.query_one("#tabs", TabbedContent).active = "tab-doctor"
             self.run_doctor_worker()
 
+        @work(thread=True, exclusive=True)
+        def refresh_overview_worker(self) -> None:
+            stats = agy_stats.collect_stats(self.workspace_root)
+            self.call_from_thread(self._apply_overview_stats, stats)
+
         def refresh_overview(self) -> None:
             stats = agy_stats.collect_stats(self.workspace_root)
+            self._apply_overview_stats(stats)
+
+        def _apply_overview_stats(self, stats: dict[str, Any]) -> None:
             mcp = stats.get("mcp_savings", {})
             guard = mcp.get("guard") or {}
             cache = stats.get("cache", {})
@@ -575,19 +603,39 @@ def build_textual_app(root_dir: Path):
         def on_button_pressed(self, event: Button.Pressed) -> None:
             bid = event.button.id
             if bid == "btn-overview-refresh":
-                self.refresh_overview()
+                self._reset_armed = False
+                self.query_one("#btn-overview-reset", Button).label = "Reset Stats"
+                self.refresh_overview_worker()
             elif bid == "btn-overview-reset":
+                btn = self.query_one("#btn-overview-reset", Button)
+                if not self._reset_armed:
+                    self._reset_armed = True
+                    btn.label = "Confirm Reset?"
+                    return
+                self._reset_armed = False
+                btn.label = "Reset Stats"
                 agy_telemetry.reset_telemetry()
-                self.refresh_overview()
+                self.refresh_overview_worker()
             elif bid == "btn-go-doctor":
                 self.action_trigger_doctor()
             elif bid == "btn-run-doctor":
                 self.run_doctor_worker()
             elif bid == "btn-setup-dry":
+                self._remove_armed = False
+                self.query_one("#btn-setup-remove", Button).label = "Remove Config"
                 self._execute_setup(dry_run=True, remove=False)
             elif bid == "btn-setup-apply":
+                self._remove_armed = False
+                self.query_one("#btn-setup-remove", Button).label = "Remove Config"
                 self._execute_setup(dry_run=False, remove=False)
             elif bid == "btn-setup-remove":
+                btn = self.query_one("#btn-setup-remove", Button)
+                if not self._remove_armed:
+                    self._remove_armed = True
+                    btn.label = "Confirm Remove?"
+                    return
+                self._remove_armed = False
+                btn.label = "Remove Config"
                 self._execute_setup(dry_run=False, remove=True)
             elif bid == "btn-lab-ast":
                 self._run_lab_ast()

@@ -89,8 +89,9 @@ class TestAuditHardening(unittest.TestCase):
     def test_summarize_ledger_api_and_flash_lite_pricing(self):
         """Verify summarize_ledger and longest-key-first flash-lite pricing resolution."""
         # Regression: gemini-2.5-flash-lite must NOT collide with gemini-2.5-flash
+        # Official Gemini Developer API rates: $0.10 input / $0.01 cached / $0.40 output per 1M
         lite_rates = agy_ledger.get_model_rates("gemini-2.5-flash-lite")
-        self.assertEqual(lite_rates, (0.0375, 0.009375, 0.15))
+        self.assertEqual(lite_rates, (0.10, 0.01, 0.40))
 
         ledger_file = self.root_dir / "test_ledger.jsonl"
         agy_ledger.record_telemetry(

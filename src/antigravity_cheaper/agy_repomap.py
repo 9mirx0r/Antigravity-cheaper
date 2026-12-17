@@ -16,11 +16,22 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 import warnings
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
+
+try:
+    from .agy_pricing import estimate_tokens
+except (ImportError, ValueError):
+    def estimate_tokens(text: str) -> int:  # type: ignore[misc]
+        """Estimate BPE token count for code and identifiers (~3.7 chars/token)."""
+        if not text:
+            return 0
+        return max(1, math.ceil(len(text) / 3.7))
 
 # Default ignore directories
 DEFAULT_IGNORES = {
@@ -131,7 +142,7 @@ class GitIgnoreMatcher:
         return self.is_ignored_rel(rel, is_dir=is_dir)
 
 
-# Common programming file extensions
+# Supported programming file extensions with active symbol extractors
 CODE_EXTENSIONS = {
     ".py": "python",
     ".js": "javascript",
@@ -141,18 +152,7 @@ CODE_EXTENSIONS = {
     ".rs": "rust",
     ".go": "go",
     ".cs": "csharp",
-    ".java": "java",
-    ".c": "c",
-    ".cpp": "cpp",
-    ".h": "c",
 }
-
-
-def estimate_tokens(text: str) -> int:
-    """Estimate BPE token count for code and identifiers (~3.7 chars/token)."""
-    if not text:
-        return 0
-    return max(1, math.ceil(len(text) / 3.7))
 
 
 class SymbolDef:
@@ -405,8 +405,46 @@ class RepoMapGraph:
         self.def_to_files: dict[str, set[str]] = defaultdict(set)
         self.gitignore = GitIgnoreMatcher(self.root_dir)
 
+    def _list_git_files(self) -> list[str] | None:
+        """Use `git ls-files` when inside a git repo to honor nested .gitignore, negations, and `**`."""
+        if not (self.root_dir / ".git").exists() or not shutil.which("git"):
+            return None
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(self.root_dir), "ls-files", "--cached", "--others", "--exclude-standard"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=5,
+            )
+            if proc.returncode != 0:
+                return None
+            return [line.strip().replace("\\", "/") for line in proc.stdout.splitlines() if line.strip()]
+        except Exception:
+            return None
+
     def scan(self) -> None:
         """Scan directory and index all code files respecting .gitignore."""
+        git_files = self._list_git_files()
+        if git_files is not None:
+            for f_rel in git_files:
+                parts = f_rel.split("/")
+                if any(p in DEFAULT_IGNORES or (p.startswith(".") and p != ".") for p in parts[:-1]):
+                    continue
+                _, ext = os.path.splitext(f_rel)
+                if ext.lower() not in CODE_EXTENSIONS:
+                    continue
+                file_path = self.root_dir / Path(f_rel)
+                if not file_path.is_file():
+                    continue
+                fs = parse_source_file(file_path, self.root_dir, rel_path=f_rel)
+                if fs and (fs.defs or fs.refs):
+                    self.files[fs.rel_path] = fs
+                    for def_name in fs.def_names():
+                        self.def_to_files[def_name].add(fs.rel_path)
+            return
+
         root_str = str(self.root_dir)
         for root, dirs, files in os.walk(root_str):
             rel_dir = "" if root == root_str else os.path.relpath(root, root_str).replace("\\", "/")
@@ -453,6 +491,19 @@ class RepoMapGraph:
 
         return nodes, adj
 
+    def normalize_focus_path(self, raw_path: str) -> str:
+        """Normalize a relative or absolute focus path against root_dir without breaking dotfiles."""
+        p = Path(raw_path)
+        if p.is_absolute():
+            try:
+                return p.resolve().relative_to(self.root_dir).as_posix()
+            except ValueError:
+                return raw_path.replace("\\", "/")
+        norm = raw_path.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm.removeprefix("./")
+        return norm
+
     def compute_pagerank(
         self,
         focus_files: list[str] | None = None,
@@ -470,7 +521,7 @@ class RepoMapGraph:
         norm_focus: set[str] = set()
         if focus_files:
             for f in focus_files:
-                norm = f.replace("\\", "/").lstrip("./")
+                norm = self.normalize_focus_path(f)
                 if norm in self.files:
                     norm_focus.add(norm)
 
@@ -536,29 +587,35 @@ class RepoMapGraph:
             else:
                 top_level.append(d)
 
+        is_py = fs.lang == "python"
         for cls_name in sorted(classes.keys()):
             cls_def = class_defs.get(cls_name)
             doc = f'  # "{cls_def.docstring}"' if (detail_level >= 2 and cls_def and cls_def.docstring) else ""
-            lines.append(f"  class {cls_name}:{doc}")
+            if is_py or not (cls_def and cls_def.signature):
+                lines.append(f"  class {cls_name}:{doc}")
+            else:
+                lines.append(f"  {cls_def.signature}{doc}")
 
             if detail_level == 0:
                 lines.append("    ...")
             else:
                 for m in classes[cls_name]:
+                    suffix = ":" if is_py else ""
                     if detail_level >= 2:
                         doc_m = f'  # "{m.docstring}"' if m.docstring else ""
-                        lines.append(f"    {m.signature}:{doc_m}")
+                        lines.append(f"    {m.signature}{suffix}{doc_m}")
                     else:
-                        lines.append(f"    {m.signature}: ...")
+                        lines.append(f"    {m.signature}{suffix} ...")
 
         for f in top_level:
+            suffix = ":" if is_py else ""
             if detail_level == 0:
-                lines.append(f"  def {f.name}(...)")
+                lines.append(f"  def {f.name}(...)" if is_py else f"  [{f.kind}] {f.name}")
             elif detail_level == 1:
-                lines.append(f"  {f.signature}: ...")
+                lines.append(f"  {f.signature}{suffix} ...")
             else:
                 doc_f = f'  # "{f.docstring}"' if f.docstring else ""
-                lines.append(f"  {f.signature}:{doc_f}")
+                lines.append(f"  {f.signature}{suffix}{doc_f}")
 
         return "\n".join(lines)
 
@@ -743,7 +800,7 @@ class RepoMapGraph:
         return chains
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Antigravity Personalized PageRank RepoMap")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -760,18 +817,18 @@ def main() -> int:
     sum_p = subparsers.add_parser("summary", help="Summary statistics of repository symbols")
     sum_p.add_argument("--root", required=True, help="Root directory of repository")
 
-    path_p = subparsers.add_parser("path", help="Compute shortest directed causal path between two symbols")
+    path_p = subparsers.add_parser("path", help="Compute shortest dependency path between two symbols")
     path_p.add_argument("--root", required=True, help="Root directory of repository")
     path_p.add_argument("--from-symbol", dest="from_sym", required=True, help="Starting symbol name")
     path_p.add_argument("--to-symbol", dest="to_sym", required=True, help="Target symbol name")
     path_p.add_argument("--json", action="store_true", help="Output raw JSON")
 
-    causal_p = subparsers.add_parser("causal", help="Resolve causal lineage from error message or query")
+    causal_p = subparsers.add_parser("causal", help="Resolve dependency neighborhood from error message or query")
     causal_p.add_argument("--root", required=True, help="Root directory of repository")
     causal_p.add_argument("--query", required=True, help="Error message, stack trace snippet, or query")
     causal_p.add_argument("--json", action="store_true", help="Output raw JSON")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     graph = RepoMapGraph(args.root)
     graph.scan()
@@ -810,13 +867,13 @@ def main() -> int:
     if args.command == "path":
         res = graph.find_causal_path(args.from_sym, args.to_sym)
         if not res:
-            print(f"No causal path found between '{args.from_sym}' and '{args.to_sym}'.")
+            print(f"No dependency path found between '{args.from_sym}' and '{args.to_sym}'.")
             return 1
         if args.json:
             print(json.dumps(res, indent=2))
         else:
             path_str = " -> ".join(f"[{s['name']}]" for s in res)
-            print(f"Causal Path: {path_str}\n")
+            print(f"Dependency Path: {path_str}\n")
             for idx, item in enumerate(res, 1):
                 sig = item.get("signature") or item["name"]
                 print(f"  {idx}. {item['name']} ({item.get('file', '?')}:{item.get('line', '?')})")

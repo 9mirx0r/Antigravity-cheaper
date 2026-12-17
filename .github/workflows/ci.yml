@@ -33,6 +33,32 @@ jobs:
       - name: Lint with ruff
         run: uv run ruff check src tests
 
+      - name: Guard against personal user paths, .agents bloat, and plugin bundle drift
+        run: |
+          uv run python -c "
+          import pathlib, re, subprocess
+          tracked = subprocess.check_output(['git', 'ls-files'], text=True).splitlines()
+          agents_tracked = [f for f in tracked if f.startswith('.agents/')]
+          assert not agents_tracked, f'Workspace .agents/ files must not be tracked: {agents_tracked}'
+          pats = [re.compile(r'C:\\\\Users\\\\', re.I), re.compile(r'/Users/[A-Za-z0-9._-]+/')]
+          bad = []
+          for f in tracked:
+              p = pathlib.Path(f)
+              if not p.is_file() or p.suffix.lower() in {'.png','.jpg','.ico','.whl','.gz','.db','.sqlite','.yml','.yaml','.woff2'}:
+                  continue
+              txt = p.read_text(encoding='utf-8', errors='ignore')
+              for pat in pats:
+                  if pat.search(txt):
+                      bad.append((f, pat.pattern))
+          assert not bad, f'Personal path leaked in tracked files: {bad}'
+          rp = pathlib.Path('plugins/antigravity-cheaper')
+          pb = pathlib.Path('src/antigravity_cheaper/_plugin_bundle')
+          rf = {q.relative_to(rp).as_posix(): q.read_bytes() for q in rp.rglob('*') if q.is_file()}
+          bf = {q.relative_to(pb).as_posix(): q.read_bytes() for q in pb.rglob('*') if q.is_file()}
+          assert rf == bf, 'plugins/antigravity-cheaper and src/antigravity_cheaper/_plugin_bundle drifted!'
+          print('Privacy, clean-repo & plugin bundle parity checks OK')
+          "
+
       - name: Run pytest suite
         run: uv run pytest -v
 

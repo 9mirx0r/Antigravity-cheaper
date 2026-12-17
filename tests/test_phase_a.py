@@ -72,25 +72,26 @@ class TestPhaseA(unittest.TestCase):
         self.assertIn("agy-symbol-server", data["mcpServers"])
 
     def test_cache_advisor_below_threshold(self):
+        # Empty workspace has 0 actual RepoMap tokens (never assumes full budget when empty)
         analysis = agy_cache_advisor.analyze_prefix(self.root, repomap_budget=500)
         self.assertFalse(analysis["is_eligible"])
-        self.assertEqual(analysis["deficit"], 2048 - 500)
+        self.assertEqual(analysis["deficit"], 2048)
 
         card = agy_cache_advisor.format_card(analysis)
         self.assertIn("[BELOW THRESHOLD]", card)
-        self.assertIn("Needs 1548 more tokens", card)
+        self.assertIn("Needs 2,048 more static tokens", card)
 
     def test_cache_advisor_above_threshold(self):
-        # Create a mock invariant file
+        # Create a mock invariant file exceeding the 2,048-token threshold on its own
         invariants_file = self.root / "INVARIANTS.md"
-        invariants_file.write_text("word " * 1200, encoding="utf-8")
+        invariants_file.write_text("word " * 1700, encoding="utf-8")
 
         analysis = agy_cache_advisor.analyze_prefix(self.root, repomap_budget=1200)
         self.assertTrue(analysis["is_eligible"])
         self.assertEqual(analysis["deficit"], 0)
 
         card = agy_cache_advisor.format_card(analysis)
-        self.assertIn("[ACTIVE] ELIGIBLE FOR 90% DISCOUNT", card)
+        self.assertIn("[ABOVE THRESHOLD]", card)
 
     def test_stats_collection_and_formatting(self):
         stats = agy_stats.collect_stats(self.root)

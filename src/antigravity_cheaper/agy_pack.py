@@ -37,9 +37,10 @@ def pack_file(
     context: int = 2,
 ) -> dict[str, Any]:
     """Pack a file into a bounded representation respecting priorities and budget."""
-    source_resolved = Path(source_path).resolve()
     if root_dir is not None:
         root_resolved = Path(root_dir).resolve()
+        raw_p = Path(source_path)
+        source_resolved = raw_p.resolve() if raw_p.is_absolute() else (root_resolved / raw_p).resolve()
         try:
             rel_source = source_resolved.relative_to(root_resolved)
         except ValueError:
@@ -47,6 +48,7 @@ def pack_file(
                 f"Source file '{source_resolved}' must reside within root '{root_resolved}'"
             )
     else:
+        source_resolved = Path(source_path).resolve()
         root_resolved = Path.cwd().resolve()
         try:
             rel_source = source_resolved.relative_to(root_resolved)

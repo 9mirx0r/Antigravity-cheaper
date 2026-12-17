@@ -39,6 +39,7 @@ Thumbs.db
 .vscode/
 
 # Antigravity & Agent Scratch
+.agents/
 .gemini/
 .local/
 *.log

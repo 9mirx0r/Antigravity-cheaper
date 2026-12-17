@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """Unit tests for agy_prefix_lock.py."""
 
-import json
 import shutil
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-# Add scripts directory to sys.path
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-from agy_prefix_lock import (
+from antigravity_cheaper.agy_prefix_lock import (
     PrefixLockBuilder,
     canonicalize_text,
     compute_file_sha256,

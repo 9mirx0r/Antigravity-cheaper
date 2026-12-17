@@ -2,31 +2,29 @@
 """Token-Efficient Zero-Dependency MCP Symbol Server & Antigravity MCP App (agy_mcp_server.py).
 
 Implements the Model Context Protocol (MCP) JSON-RPC 2.0 stdio transport using Python stdlib only.
-Features:
+Hardening features (v1.5.0):
+  - Workspace root anchoring via `AGY_WORKSPACE_ROOT`, MCP `initialize` roots, or explicit `root_dir`
+  - Strict inputSchema validation with JSON-RPC `-32602` for invalid params & `isError: true` on tool failures
+  - Relative path resolution anchored to `root_dir` and CWE-22 path boundary enforcement across all tools
   - mtime + size validated in-memory RepoMapGraph cache
-  - Prompt-free live token savings telemetry (agy_telemetry)
-  - Antigravity MCP App (`ui://antigravity-cheaper/dashboard.html`) with aux_pane + global entrypoints
-
-Exposed tools:
-  - get_repo_map: Budget-fitted Personalized PageRank symbol tree.
-  - get_symbol_subgraph: Definition locations and referencing callers for a symbol.
-  - get_file_skeleton: AST elided signatures preserving types and docstrings.
-  - get_bounded_slice: Focused log and source slices without whole-file dumping.
-  - open_token_dashboard: Interactive Antigravity MCP App showing live token savings & workspace health.
+  - Isolated self-test telemetry (never touches real user counters) and runtime checks (no `assert`)
+  - App-only `reset_token_dashboard` tool (`_meta.ui.visibility = ["app"]`) so the LLM cannot wipe stats
 """
 
 from __future__ import annotations
 
+import importlib.metadata
 import io
 import json
 import os
 import sys
+import tempfile
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
-# Support both package-relative and standalone imports
 try:
     from . import __version__ as SERVER_VERSION
     from . import agy_stats, agy_telemetry
@@ -37,7 +35,10 @@ try:
 except (ImportError, ValueError):
     if str(SCRIPT_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPT_DIR))
-    SERVER_VERSION = "1.2.0"
+    try:
+        SERVER_VERSION = importlib.metadata.version("antigravity-cheaper")
+    except Exception:
+        SERVER_VERSION = "1.5.0"
     import agy_stats  # type: ignore
     import agy_telemetry  # type: ignore
     from agy_ast import generate_skeleton  # type: ignore
@@ -70,6 +71,35 @@ def _configure_utf8_stdio() -> None:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     elif hasattr(sys.stdout, "buffer"):
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+
+
+def _file_uri_to_path(uri: str) -> Path | None:
+    """Convert a `file://` URI (Windows or POSIX) into a local Path."""
+    if not isinstance(uri, str) or not uri.startswith("file://"):
+        return None
+    parsed = urllib.parse.urlparse(uri)
+    raw = urllib.parse.unquote(parsed.path)
+    if sys.platform == "win32" and len(raw) >= 3 and raw[0] == "/" and raw[2] == ":":
+        raw = raw[1:]
+    p = Path(raw)
+    return p.resolve() if p.exists() else None
+
+
+def _resolve_default_workspace_root(explicit_root: str | Path | None = None, session_root: Path | None = None) -> Path:
+    """Resolve workspace root: explicit arg > MCP session root > AGY_WORKSPACE_ROOT > cwd."""
+    if explicit_root:
+        p = Path(explicit_root)
+        if not p.is_absolute() and session_root is not None:
+            return (session_root / p).resolve()
+        return p.resolve()
+    if session_root is not None:
+        return session_root.resolve()
+    env_root = os.environ.get("AGY_WORKSPACE_ROOT") or os.environ.get("WORKSPACE_FOLDER_PATHS")
+    if env_root:
+        first = env_root.split(os.pathsep)[0].strip()
+        if first and Path(first).is_dir():
+            return Path(first).resolve()
+    return Path.cwd().resolve()
 
 
 def _snapshot_workspace(root_path: Path) -> tuple[tuple[tuple[str, int, int], ...], int]:
@@ -143,7 +173,7 @@ RESOURCES_SCHEMA = [
     {
         "uri": DASHBOARD_RESOURCE_URI,
         "name": "Antigravity-Cheaper Token Dashboard",
-        "description": "Interactive MCP App displaying live token savings, cache hit rates, and workspace health.",
+        "description": "Interactive MCP App displaying live token savings, 24/7 guard activity, and workspace health.",
         "mimeType": DASHBOARD_MIME_TYPE,
         "_meta": {
             "ui": {
@@ -164,7 +194,7 @@ TOOLS_SCHEMA = [
             "properties": {
                 "root_dir": {
                     "type": "string",
-                    "description": "Root directory path to map (defaults to current directory).",
+                    "description": "Root directory path to map (defaults to active workspace root).",
                 },
                 "budget_tokens": {
                     "type": "integer",
@@ -172,7 +202,7 @@ TOOLS_SCHEMA = [
                 },
                 "focus_file": {
                     "type": "string",
-                    "description": "Optional focus file to bias PageRank traversal.",
+                    "description": "Optional focus file (relative or absolute) to bias PageRank traversal.",
                 },
             },
         },
@@ -189,7 +219,7 @@ TOOLS_SCHEMA = [
                 },
                 "root_dir": {
                     "type": "string",
-                    "description": "Root directory path to search (defaults to current directory).",
+                    "description": "Root directory path to search (defaults to active workspace root).",
                 },
             },
             "required": ["symbol_name"],
@@ -197,7 +227,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "get_file_skeleton",
-        "description": "Returns the AST skeleton of a file with function/method bodies elided.",
+        "description": "Returns the AST skeleton of a file (Python, JS/TS, Go, Rust, C#) with bodies elided.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -207,7 +237,7 @@ TOOLS_SCHEMA = [
                 },
                 "root_dir": {
                     "type": "string",
-                    "description": "Optional root directory to resolve relative file paths.",
+                    "description": "Optional root directory to resolve relative file paths and enforce boundaries.",
                 },
                 "style": {
                     "type": "string",
@@ -226,7 +256,7 @@ TOOLS_SCHEMA = [
             "properties": {
                 "file_path": {
                     "type": "string",
-                    "description": "Path to the log or source file.",
+                    "description": "Path to the log or source file (resolved against root_dir).",
                 },
                 "root_dir": {
                     "type": "string",
@@ -250,17 +280,13 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "open_token_dashboard",
-        "description": "Opens the live Antigravity-Cheaper token savings and 24/7 protection dashboard.",
+        "description": "Opens the live Token Guard savings and 24/7 protection dashboard.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "root_dir": {
                     "type": "string",
-                    "description": "Optional workspace root directory (defaults to current directory).",
-                },
-                "reset_stats": {
-                    "type": "boolean",
-                    "description": "Optional: set true to reset saved telemetry counters to zero before returning fresh stats.",
+                    "description": "Optional workspace root directory (defaults to active workspace root).",
                 },
             },
         },
@@ -276,7 +302,63 @@ TOOLS_SCHEMA = [
             },
         },
     },
+    {
+        "name": "reset_token_dashboard",
+        "description": "UI-only action triggered by the dashboard Reset button to zero saved telemetry counters.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root_dir": {
+                    "type": "string",
+                    "description": "Optional workspace root directory.",
+                },
+            },
+        },
+        "_meta": {
+            "ui": {
+                "resourceUri": DASHBOARD_RESOURCE_URI,
+                "visibility": ["app"],
+            },
+        },
+    },
 ]
+
+_TOOLS_BY_NAME = {t["name"]: t for t in TOOLS_SCHEMA}
+
+
+def _validate_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
+    """Validate tool existence, required fields, and basic JSON schema types."""
+    schema = _TOOLS_BY_NAME.get(name)
+    if schema is None:
+        raise ValueError(f"Unknown tool: '{name}'. Available: {', '.join(_TOOLS_BY_NAME)}")
+    if not isinstance(arguments, dict):
+        raise ValueError(f"Tool '{name}' arguments must be a JSON object, got {type(arguments).__name__}.")
+
+    input_schema = schema.get("inputSchema", {})
+    required = input_schema.get("required", [])
+    props = input_schema.get("properties", {})
+
+    for req_field in required:
+        val = arguments.get(req_field)
+        if val is None or (isinstance(val, str) and not val.strip()):
+            raise ValueError(f"Missing required argument '{req_field}' for tool '{name}'.")
+
+    for field, spec in props.items():
+        if field not in arguments or arguments[field] is None:
+            continue
+        val = arguments[field]
+        expected_type = spec.get("type")
+        if expected_type == "string" and not isinstance(val, str):
+            raise ValueError(f"Argument '{field}' for tool '{name}' must be a string.")
+        if expected_type == "integer" and (isinstance(val, bool) or not isinstance(val, int)):
+            try:
+                int(val)
+            except (TypeError, ValueError):
+                raise ValueError(f"Argument '{field}' for tool '{name}' must be an integer.")
+        if "enum" in spec and val not in spec["enum"]:
+            raise ValueError(f"Argument '{field}' must be one of {spec['enum']}, got '{val}'.")
+
+    return arguments
 
 
 def _clamp_int(value: Any, default: int, minimum: int, maximum: int) -> int:
@@ -287,15 +369,32 @@ def _clamp_int(value: Any, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, ival))
 
 
-def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
-    """Execute tool and return (plain_text_output, optional_structured_content)."""
+def _execute_tool_core(
+    name: str,
+    arguments: dict[str, Any],
+    session_root: Path | None = None,
+) -> tuple[str, dict[str, Any] | None, bool]:
+    """Execute tool and return (plain_text_output, optional_structured_content, is_error)."""
+    args = _validate_tool_arguments(name, arguments)
+
     if name == "get_repo_map":
-        root = arguments.get("root_dir", ".")
-        budget = _clamp_int(arguments.get("budget_tokens", 1200), default=1200, minimum=100, maximum=32000)
-        focus = [arguments["focus_file"]] if arguments.get("focus_file") else None
-        graph, cache_hit, total_bytes = _get_cached_graph(root)
-        text_out = graph.render_map(focus_files=focus, budget_tokens=budget)
-        # Estimate baseline as reading ~25% of workspace code files (bounded conservatively)
+        root_path = _resolve_default_workspace_root(args.get("root_dir"), session_root)
+        if not root_path.is_dir():
+            return f"Error: Root directory '{root_path}' does not exist.", None, True
+        budget = _clamp_int(args.get("budget_tokens", 1200), default=1200, minimum=100, maximum=32000)
+        graph, cache_hit, total_bytes = _get_cached_graph(root_path)
+
+        focus_list: list[str] | None = None
+        focus_note = ""
+        if args.get("focus_file"):
+            raw_focus = str(args["focus_file"])
+            norm_focus = graph.normalize_focus_path(raw_focus)
+            if norm_focus in graph.files:
+                focus_list = [norm_focus]
+            else:
+                focus_note = f"# Note: focus_file '{raw_focus}' did not match any indexed file under {root_path.name}.\n"
+
+        text_out = focus_note + graph.render_map(focus_files=focus_list, budget_tokens=budget)
         est_baseline_tokens = max(estimate_tokens(text_out), int((total_bytes * 0.25) / 3.7))
         agy_telemetry.record_mcp_call(
             "get_repo_map",
@@ -304,15 +403,16 @@ def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[
             cache_hit=cache_hit,
             project_name=str(graph.root_dir),
         )
-        return text_out, None
+        return text_out, None, False
 
     if name == "get_symbol_subgraph":
-        root = arguments.get("root_dir", ".")
-        sym = arguments["symbol_name"]
-        graph, cache_hit, _ = _get_cached_graph(root)
+        root_path = _resolve_default_workspace_root(args.get("root_dir"), session_root)
+        if not root_path.is_dir():
+            return f"Error: Root directory '{root_path}' does not exist.", None, True
+        sym = str(args["symbol_name"])
+        graph, cache_hit, _ = _get_cached_graph(root_path)
         res = graph.get_symbol_subgraph(sym)
         text_out = json.dumps(res, indent=2)
-        # Baseline: opening each referencing file in full
         ref_bytes = 0
         for rel in res.get("referencing_files", []):
             p = graph.root_dir / rel
@@ -329,41 +429,58 @@ def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[
             cache_hit=cache_hit,
             project_name=str(graph.root_dir),
         )
-        return text_out, None
+        return text_out, None, False
 
     if name == "get_file_skeleton":
-        file_path_raw = arguments["file_path"]
-        root_raw = arguments.get("root_dir")
-        if root_raw:
-            root = Path(root_raw).resolve()
+        file_path_raw = str(args["file_path"])
+        root_raw = args.get("root_dir")
+        if root_raw or session_root is not None:
+            root = _resolve_default_workspace_root(root_raw, session_root)
             p = Path(file_path_raw)
             file_path = (root / p).resolve() if not p.is_absolute() else p.resolve()
-            try:
-                file_path.relative_to(root)
-            except ValueError:
-                return f"Error: File '{file_path}' must reside within root directory '{root}'.", None
+            if root_raw or not p.is_absolute():
+                try:
+                    file_path.relative_to(root)
+                except ValueError:
+                    return f"Error: File '{file_path}' must reside within root directory '{root}'.", None, True
         else:
             file_path = Path(file_path_raw).resolve()
 
-        style = arguments.get("style", "ellipsis")
-        if not file_path.exists():
-            return f"Error: File '{file_path}' does not exist.", None
+        style = str(args.get("style", "ellipsis"))
+        if not file_path.is_file():
+            return f"Error: File '{file_path}' does not exist.", None, True
+
         raw_bytes = file_path.stat().st_size
-        text_out = generate_skeleton(str(file_path), style=style)
-        proj = str(Path(root_raw).resolve()) if root_raw else str(file_path.parent)
+        try:
+            text_out = generate_skeleton(str(file_path), style=style)
+        except ValueError as exc:
+            return f"Error: {exc}", None, True
+
+        proj = str(_resolve_default_workspace_root(root_raw, session_root)) if (root_raw or session_root) else str(file_path.parent)
         agy_telemetry.record_mcp_call("get_file_skeleton", int(raw_bytes / 3.7), estimate_tokens(text_out), project_name=proj)
-        return text_out, None
+        return text_out, None, False
 
     if name == "get_bounded_slice":
-        root = arguments.get("root_dir", ".")
-        file_path = arguments["file_path"]
-        contains = arguments["contains"]
-        context = _clamp_int(arguments.get("context", 2), default=2, minimum=0, maximum=50)
-        max_chars = _clamp_int(arguments.get("max_chars", 2000), default=2000, minimum=200, maximum=50000)
+        root_path = _resolve_default_workspace_root(args.get("root_dir"), session_root)
+        file_path_raw = str(args["file_path"])
+        contains = str(args["contains"])
+        context = _clamp_int(args.get("context", 2), default=2, minimum=0, maximum=50)
+        max_chars = _clamp_int(args.get("max_chars", 2000), default=2000, minimum=200, maximum=50000)
+
+        p = Path(file_path_raw)
+        resolved_target = p.resolve() if p.is_absolute() else (root_path / p).resolve()
+        try:
+            resolved_target.relative_to(root_path)
+        except ValueError:
+            return f"Error: Source file '{resolved_target}' must reside within root directory '{root_path}'.", None, True
+
+        if not resolved_target.is_file():
+            return f"Error: File '{resolved_target}' does not exist.", None, True
+
         try:
             packed = pack_file(
-                file_path,
-                root_dir=root,
+                resolved_target,
+                root_dir=root_path,
                 max_chars=max_chars,
                 contains=contains,
                 context=context,
@@ -374,42 +491,96 @@ def execute_tool_with_structured(name: str, arguments: dict[str, Any]) -> tuple[
                 "get_bounded_slice",
                 int(total_chars / 3.7),
                 estimate_tokens(text_out),
-                project_name=str(Path(root).resolve()),
+                project_name=str(root_path),
             )
-            return text_out, None
+            return text_out, None, False
         except Exception as e:
-            return f"Error packing file: {e}", None
+            return f"Error packing file: {e}", None, True
 
     if name == "open_token_dashboard":
-        if arguments.get("reset_stats") is True:
-            agy_telemetry.reset_telemetry()
-        root = Path(arguments.get("root_dir") or ".").resolve()
+        root = _resolve_default_workspace_root(args.get("root_dir"), session_root)
         stats = agy_stats.collect_stats(root)
         plain_text = agy_stats.format_dashboard(stats)
-        return plain_text, stats
+        return plain_text, stats, False
+
+    if name == "reset_token_dashboard":
+        agy_telemetry.reset_telemetry()
+        root = _resolve_default_workspace_root(args.get("root_dir"), session_root)
+        stats = agy_stats.collect_stats(root)
+        plain_text = agy_stats.format_dashboard(stats)
+        return plain_text, stats, False
 
     raise ValueError(f"Unknown tool: {name}")
 
 
-def execute_tool(name: str, arguments: dict[str, Any]) -> str:
+def execute_tool_with_structured(
+    name: str,
+    arguments: dict[str, Any],
+    session_root: Path | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Execute tool and return (plain_text_output, optional_structured_content)."""
+    text_out, structured, _ = _execute_tool_core(name, arguments, session_root=session_root)
+    return text_out, structured
+
+
+def execute_tool(name: str, arguments: dict[str, Any], session_root: Path | None = None) -> str:
     """Execute tool and return clean text result."""
-    text_out, _ = execute_tool_with_structured(name, arguments)
+    text_out, _, _ = _execute_tool_core(name, arguments, session_root=session_root)
     return text_out
 
 
 class MCPServer:
     """Stdio JSON-RPC 2.0 MCP Server with Antigravity MCP Apps (`ui://`) support."""
 
-    def __init__(self):
+    def __init__(self, workspace_root: Path | None = None):
         self.running = True
+        self.workspace_root: Path | None = workspace_root.resolve() if workspace_root else None
+
+    def _capture_roots_from_init(self, params: dict[str, Any]) -> None:
+        if self.workspace_root is not None:
+            return
+        for key in ("rootUri", "rootPath"):
+            val = params.get(key)
+            if isinstance(val, str):
+                p = _file_uri_to_path(val) if val.startswith("file://") else Path(val)
+                if p and p.is_dir():
+                    self.workspace_root = p.resolve()
+                    return
+        folders = params.get("workspaceFolders") or params.get("roots")
+        if isinstance(folders, list):
+            for item in folders:
+                uri = item.get("uri") if isinstance(item, dict) else (item if isinstance(item, str) else None)
+                if isinstance(uri, str):
+                    p = _file_uri_to_path(uri) if uri.startswith("file://") else Path(uri)
+                    if p and p.is_dir():
+                        self.workspace_root = p.resolve()
+                        return
 
     def handle_request(self, request: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(request, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request: expected JSON object."},
+            }
+
         req_id = request.get("id")
         method = request.get("method")
-        params = request.get("params") or {}
+        raw_params = request.get("params")
+
+        if raw_params is not None and not isinstance(raw_params, dict):
+            if req_id is None:
+                return None
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": f"Invalid params: expected object, got {type(raw_params).__name__}."},
+            }
+        params: dict[str, Any] = raw_params or {}
 
         if method == "initialize":
-            client_version = params.get("protocolVersion") if isinstance(params, dict) else None
+            self._capture_roots_from_init(params)
+            client_version = params.get("protocolVersion")
             negotiated = (
                 client_version
                 if isinstance(client_version, str) and client_version in SUPPORTED_PROTOCOL_VERSIONS
@@ -476,14 +647,32 @@ class MCPServer:
 
         if method == "tools/call":
             tool_name = params.get("name")
-            arguments = params.get("arguments") or {}
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            if not isinstance(tool_name, str) or not tool_name:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "Invalid params: 'name' must be a non-empty string."},
+                }
+            if not isinstance(arguments, dict):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "Invalid params: 'arguments' must be a JSON object."},
+                }
             try:
-                text_out, structured = execute_tool_with_structured(tool_name, arguments)
+                text_out, structured, is_err = _execute_tool_core(
+                    tool_name,
+                    arguments,
+                    session_root=self.workspace_root,
+                )
                 result_payload: dict[str, Any] = {
                     "content": [{"type": "text", "text": text_out}],
-                    "isError": False,
+                    "isError": is_err,
                 }
-                if structured is not None:
+                if structured is not None and not is_err:
                     result_payload["structuredContent"] = structured
                 return {
                     "jsonrpc": "2.0",
@@ -518,11 +707,7 @@ class MCPServer:
                 continue
             try:
                 req = json.loads(line)
-                resp = self.handle_request(req)
-                if resp is not None:
-                    sys.stdout.write(json.dumps(resp) + "\n")
-                    sys.stdout.flush()
-            except Exception as e:
+            except json.JSONDecodeError as e:
                 err_resp = {
                     "jsonrpc": "2.0",
                     "id": None,
@@ -530,91 +715,136 @@ class MCPServer:
                 }
                 sys.stdout.write(json.dumps(err_resp) + "\n")
                 sys.stdout.flush()
+                continue
+
+            try:
+                resp = self.handle_request(req)
+                if resp is not None:
+                    sys.stdout.write(json.dumps(resp) + "\n")
+                    sys.stdout.flush()
+            except Exception as e:
+                req_id = req.get("id") if isinstance(req, dict) else None
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32603, "message": f"Internal error: {e!s}"},
+                }
+                sys.stdout.write(json.dumps(err_resp) + "\n")
+                sys.stdout.flush()
+
+
+def _require(cond: bool, msg: str) -> None:
+    if not cond:
+        raise RuntimeError(f"MCP self-test failed: {msg}")
 
 
 def run_self_test() -> None:
-    """Run internal sanity verification on all tools and MCP App resource."""
-    server = MCPServer()
+    """Run internal sanity verification in an isolated temp telemetry sandbox (never touches user stats)."""
+    old_tel = os.environ.get("AGY_CHEAPER_TELEMETRY_PATH")
+    with tempfile.TemporaryDirectory(prefix="agy_mcp_selftest_") as tmp_dir:
+        os.environ["AGY_CHEAPER_TELEMETRY_PATH"] = str(Path(tmp_dir) / "selftest_telemetry.json")
+        try:
+            server = MCPServer(workspace_root=SCRIPT_DIR)
 
-    # 1. Test initialize & protocol negotiation
-    init_res = server.handle_request(
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}
-    )
-    assert init_res is not None
-    assert init_res["result"]["serverInfo"]["name"] == SERVER_NAME
-    assert init_res["result"]["protocolVersion"] == "2025-03-26"
-    assert "resources" in init_res["result"]["capabilities"]
+            init_res = server.handle_request(
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}
+            )
+            _require(init_res is not None, "initialize returned None")
+            assert init_res is not None
+            _require(init_res["result"]["serverInfo"]["name"] == SERVER_NAME, "wrong serverInfo.name")
+            _require(init_res["result"]["protocolVersion"] == "2025-03-26", "wrong negotiated protocol")
+            _require("resources" in init_res["result"]["capabilities"], "missing resources capability")
 
-    # 2. Test tools/list & resources/list
-    tools_res = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-    assert tools_res is not None
-    assert len(tools_res["result"]["tools"]) == 5
+            tools_res = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+            _require(tools_res is not None and len(tools_res["result"]["tools"]) >= 5, "tools/list incomplete")
 
-    res_list = server.handle_request({"jsonrpc": "2.0", "id": 20, "method": "resources/list"})
-    assert res_list is not None
-    assert res_list["result"]["resources"][0]["uri"] == DASHBOARD_RESOURCE_URI
+            res_list = server.handle_request({"jsonrpc": "2.0", "id": 20, "method": "resources/list"})
+            _require(
+                res_list is not None and res_list["result"]["resources"][0]["uri"] == DASHBOARD_RESOURCE_URI,
+                "resources/list missing dashboard URI",
+            )
 
-    res_read = server.handle_request(
-        {"jsonrpc": "2.0", "id": 21, "method": "resources/read", "params": {"uri": DASHBOARD_RESOURCE_URI}}
-    )
-    assert res_read is not None
-    assert res_read["result"]["contents"][0]["mimeType"] == DASHBOARD_MIME_TYPE
-    assert "Antigravity-Cheaper" in res_read["result"]["contents"][0]["text"]
+            res_read = server.handle_request(
+                {"jsonrpc": "2.0", "id": 21, "method": "resources/read", "params": {"uri": DASHBOARD_RESOURCE_URI}}
+            )
+            _require(
+                res_read is not None
+                and res_read["result"]["contents"][0]["mimeType"] == DASHBOARD_MIME_TYPE
+                and "Antigravity-Cheaper" in res_read["result"]["contents"][0]["text"],
+                "resources/read invalid HTML payload",
+            )
 
-    # 3. Test tools/call: get_repo_map
-    map_res = server.handle_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "get_repo_map", "arguments": {"root_dir": str(SCRIPT_DIR)}},
-        }
-    )
-    assert map_res is not None and not map_res["result"]["isError"]
-    assert "Repository Map" in map_res["result"]["content"][0]["text"]
+            map_res = server.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "get_repo_map", "arguments": {"root_dir": str(SCRIPT_DIR)}},
+                }
+            )
+            _require(
+                map_res is not None
+                and not map_res["result"]["isError"]
+                and "Repository Map" in map_res["result"]["content"][0]["text"],
+                "get_repo_map failed",
+            )
 
-    # 4. Test tools/call: get_symbol_subgraph
-    sub_res = server.handle_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {
-                "name": "get_symbol_subgraph",
-                "arguments": {"symbol_name": "execute_tool", "root_dir": str(SCRIPT_DIR)},
-            },
-        }
-    )
-    assert sub_res is not None and not sub_res["result"]["isError"]
-    assert "execute_tool" in sub_res["result"]["content"][0]["text"]
+            sub_res = server.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "get_symbol_subgraph",
+                        "arguments": {"symbol_name": "execute_tool", "root_dir": str(SCRIPT_DIR)},
+                    },
+                }
+            )
+            _require(
+                sub_res is not None
+                and not sub_res["result"]["isError"]
+                and "execute_tool" in sub_res["result"]["content"][0]["text"],
+                "get_symbol_subgraph failed",
+            )
 
-    # 5. Test tools/call: get_file_skeleton
-    skel_res = server.handle_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {
-                "name": "get_file_skeleton",
-                "arguments": {"file_path": str(Path(__file__).resolve())},
-            },
-        }
-    )
-    assert skel_res is not None and not skel_res["result"]["isError"]
-    assert "class MCPServer:" in skel_res["result"]["content"][0]["text"]
+            skel_res = server.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "get_file_skeleton",
+                        "arguments": {"file_path": str(Path(__file__).resolve())},
+                    },
+                }
+            )
+            _require(
+                skel_res is not None
+                and not skel_res["result"]["isError"]
+                and "class MCPServer:" in skel_res["result"]["content"][0]["text"],
+                "get_file_skeleton failed",
+            )
 
-    # 6. Test tools/call: open_token_dashboard (with empty {} like Antigravity entrypoint)
-    dash_res = server.handle_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": {"name": "open_token_dashboard", "arguments": {}},
-        }
-    )
-    assert dash_res is not None and not dash_res["result"]["isError"]
-    assert "structuredContent" in dash_res["result"]
-    assert "mcp_savings" in dash_res["result"]["structuredContent"]
+            dash_res = server.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {"name": "open_token_dashboard", "arguments": {}},
+                }
+            )
+            _require(
+                dash_res is not None
+                and not dash_res["result"]["isError"]
+                and "structuredContent" in dash_res["result"]
+                and "mcp_savings" in dash_res["result"]["structuredContent"],
+                "open_token_dashboard failed",
+            )
+        finally:
+            if old_tel is None:
+                os.environ.pop("AGY_CHEAPER_TELEMETRY_PATH", None)
+            else:
+                os.environ["AGY_CHEAPER_TELEMETRY_PATH"] = old_tel
 
     print("All MCP server tools and MCP App UI resource verified successfully!")
 

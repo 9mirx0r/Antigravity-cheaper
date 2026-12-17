@@ -20,6 +20,19 @@ from typing import Any
 DEFAULT_DB_PATH = Path(".local/memory.db")
 
 
+def resolve_project_name(root_dir: str | Path | None = None) -> str:
+    """Resolve a consistent project identifier from the workspace root directory."""
+    if root_dir is None:
+        return Path.cwd().resolve().name or "default"
+    return Path(root_dir).resolve().name or "default"
+
+
+def resolve_memory_db(root_dir: str | Path | None = None) -> Path:
+    """Resolve the workspace-scoped SQLite memory path."""
+    base = Path(root_dir).resolve() if root_dir is not None else Path.cwd().resolve()
+    return base / DEFAULT_DB_PATH
+
+
 class MemoryEngine:
     """Manages persistent SQLite + FTS5 memory store."""
 
@@ -194,17 +207,24 @@ class MemoryEngine:
             })
         return results
 
-    def get(self, topic_key: str | None = None, mem_id: int | None = None, project: str = "default") -> dict[str, Any] | None:
-        """Retrieve full memory content."""
+    def get(self, topic_key: str | None = None, mem_id: int | None = None, project: str | None = "default") -> dict[str, Any] | None:
+        """Retrieve full memory content, respecting project scope when provided."""
         if topic_key:
+            proj = project or "default"
             row = self.conn.execute(
                 "SELECT * FROM memories WHERE project = ? AND topic_key = ?",
-                (project, topic_key.strip().lower()),
+                (proj, topic_key.strip().lower()),
             ).fetchone()
-        elif mem_id:
-            row = self.conn.execute(
-                "SELECT * FROM memories WHERE id = ?", (mem_id,)
-            ).fetchone()
+        elif mem_id is not None:
+            if project is not None:
+                row = self.conn.execute(
+                    "SELECT * FROM memories WHERE id = ? AND project = ?",
+                    (mem_id, project),
+                ).fetchone()
+            else:
+                row = self.conn.execute(
+                    "SELECT * FROM memories WHERE id = ?", (mem_id,)
+                ).fetchone()
         else:
             return None
 
@@ -265,9 +285,10 @@ class MemoryEngine:
         self.conn.close()
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Antigravity Zero-Tax Persistent Memory Tool")
-    parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help="Path to SQLite memory database")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Antigravity Local SQLite+FTS5 Project Memory Tool")
+    parser.add_argument("--root", type=Path, default=None, help="Workspace root directory (resolves .local/memory.db and project name)")
+    parser.add_argument("--db", default=None, help="Explicit path to SQLite memory database")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # Command: save
@@ -276,35 +297,38 @@ def main():
     save_p.add_argument("--title", required=True, help="Short descriptive title")
     save_p.add_argument("--content", required=True, help="Content of memory (What/Why/Learned)")
     save_p.add_argument("--category", default="decision", choices=["architecture", "bug", "decision", "pattern", "config", "discovery"])
-    save_p.add_argument("--project", default="default", help="Project scope")
+    save_p.add_argument("--project", default=None, help="Project scope (defaults to workspace folder name)")
 
     # Command: search
     search_p = subparsers.add_parser("search", help="Full-text search across memories")
     search_p.add_argument("--query", required=True, help="Search query string")
-    search_p.add_argument("--project", default="default", help="Project scope")
+    search_p.add_argument("--project", default=None, help="Project scope (defaults to workspace folder name)")
     search_p.add_argument("--limit", type=int, default=5, help="Max results")
 
     # Command: get
     get_p = subparsers.add_parser("get", help="Get full memory content")
     get_p.add_argument("--key", help="Topic key")
     get_p.add_argument("--id", type=int, help="Memory ID")
-    get_p.add_argument("--project", default="default", help="Project scope")
+    get_p.add_argument("--project", default=None, help="Project scope (defaults to workspace folder name)")
 
     # Command: context
-    ctx_p = subparsers.add_parser("context", help="Export compact Layer-2 context block")
-    ctx_p.add_argument("--project", default="default", help="Project scope")
+    ctx_p = subparsers.add_parser("context", help="Export compact context block")
+    ctx_p.add_argument("--project", default=None, help="Project scope (defaults to workspace folder name)")
     ctx_p.add_argument("--limit", type=int, default=15, help="Max items")
 
     # Command: delete
     del_p = subparsers.add_parser("delete", help="Delete a memory")
     del_p.add_argument("--key", required=True, help="Topic key")
-    del_p.add_argument("--project", default="default", help="Project scope")
+    del_p.add_argument("--project", default=None, help="Project scope (defaults to workspace folder name)")
 
     # Command: stats
     subparsers.add_parser("stats", help="Show memory statistics")
 
-    args = parser.parse_args()
-    engine = MemoryEngine(args.db)
+    args = parser.parse_args(argv)
+    db_path = Path(args.db) if args.db else resolve_memory_db(args.root)
+    default_project = resolve_project_name(args.root)
+    project = getattr(args, "project", None) or default_project
+    engine = MemoryEngine(db_path)
 
     try:
         if args.command == "save":
@@ -313,12 +337,14 @@ def main():
                 title=args.title,
                 content=args.content,
                 category=args.category,
-                project=args.project,
+                project=project,
             )
             print(json.dumps(res, indent=2))
 
         elif args.command == "search":
-            results = engine.search(query=args.query, project=args.project, limit=args.limit)
+            results = engine.search(query=args.query, project=project, limit=args.limit)
+            if not results and project != "default":
+                results = engine.search(query=args.query, project="default", limit=args.limit)
             if not results:
                 print(f"No memories matched: {args.query}")
             else:
@@ -327,18 +353,22 @@ def main():
                     print(f"  {r['snippet']}\n")
 
         elif args.command == "get":
-            mem = engine.get(topic_key=args.key, mem_id=args.id, project=args.project)
+            mem = engine.get(topic_key=args.key, mem_id=args.id, project=project)
+            if not mem and project != "default":
+                mem = engine.get(topic_key=args.key, mem_id=args.id, project="default")
             if not mem:
                 print("Memory not found.")
-                sys.exit(1)
+                return 1
             print(json.dumps(mem, indent=2))
 
         elif args.command == "context":
-            block = engine.get_project_context(project=args.project, limit=args.limit)
+            block = engine.get_project_context(project=project, limit=args.limit)
+            if not block and project != "default":
+                block = engine.get_project_context(project="default", limit=args.limit)
             print(block if block else "# No stored memories for this project.")
 
         elif args.command == "delete":
-            ok = engine.delete(topic_key=args.key, project=args.project)
+            ok = engine.delete(topic_key=args.key, project=project)
             print(f"Deleted: {ok}")
 
         elif args.command == "stats":
@@ -346,7 +376,8 @@ def main():
 
     finally:
         engine.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

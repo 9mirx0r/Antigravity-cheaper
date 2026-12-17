@@ -141,10 +141,11 @@ export class ParserService {
 
     def test_ledger_gemini_3_pricing(self):
         from antigravity_cheaper.agy_ledger import get_model_rates
-        rates = get_model_rates("gemini-3.8-flash")
-        self.assertEqual(rates, (0.075, 0.01875, 0.30))
-        rates_pro = get_model_rates("gemini-3.8-pro")
-        self.assertEqual(rates_pro, (1.25, 0.3125, 5.00))
+        # Official Gemini Developer API rates: Flash ($0.30/$0.03/$2.50), Pro ($1.25/$0.125/$10.00)
+        rates = get_model_rates("gemini-2.5-flash")
+        self.assertEqual(rates, (0.30, 0.03, 2.50))
+        rates_pro = get_model_rates("gemini-2.5-pro")
+        self.assertEqual(rates_pro, (1.25, 0.125, 10.00))
 
 
 if __name__ == "__main__":

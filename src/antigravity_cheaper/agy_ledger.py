@@ -16,45 +16,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Reference pricing per 1,000,000 tokens (USD)
-# (uncached_input, cached_input, output)
-MODEL_PRICING_PER_MILLION: dict[str, tuple[float, float, float]] = {
-    # Gemini Pro families (1.5, 2.0, 2.5, 3.x, 4.x)
-    "gemini-4-pro": (1.25, 0.125, 5.00),
-    "gemini-3.8-pro": (1.25, 0.3125, 5.00),
-    "gemini-3.0-pro": (1.25, 0.3125, 5.00),
-    "gemini-3-pro": (1.25, 0.3125, 5.00),
-    "gemini-2.5-pro": (1.25, 0.3125, 5.00),
-    "gemini-2.0-pro": (1.25, 0.3125, 5.00),
-    "gemini-1.5-pro": (1.25, 0.3125, 5.00),
-    "gemini-pro": (1.25, 0.3125, 5.00),
-    # Gemini Flash families (1.5, 2.0, 2.5, 3.x, 4.x)
-    "gemini-4-flash": (0.15, 0.015, 0.60),
-    "gemini-3.8-flash": (0.075, 0.01875, 0.30),
-    "gemini-3.0-flash": (0.075, 0.01875, 0.30),
-    "gemini-3-flash": (0.075, 0.01875, 0.30),
-    "gemini-2.5-flash": (0.075, 0.01875, 0.30),
-    "gemini-2.0-flash": (0.075, 0.01875, 0.30),
-    "gemini-1.5-flash": (0.075, 0.01875, 0.30),
-    "gemini-flash": (0.075, 0.01875, 0.30),
-    "gemini-flash-thinking": (0.075, 0.01875, 0.30),
-    # Gemini Flash-Lite families
-    "gemini-4-flash-lite": (0.05, 0.005, 0.20),
-    "gemini-3-flash-lite": (0.0375, 0.009375, 0.15),
-    "gemini-2.5-flash-lite": (0.0375, 0.009375, 0.15),
-    "gemini-2.0-flash-lite": (0.0375, 0.009375, 0.15),
-    "gemini-flash-lite": (0.0375, 0.009375, 0.15),
-    # Default baseline pricing fallback
-    "default": (1.00, 0.25, 4.00),
-}
+from .agy_pricing import MODEL_PRICING_PER_MILLION, get_model_rates  # noqa: F401
 
-# Match most-specific model identifiers first so e.g. 'gemini-2.5-flash-lite'
-# is never shadowed by 'gemini-2.5-flash'.
-_SORTED_PRICING_KEYS = sorted(
-    (k for k in MODEL_PRICING_PER_MILLION if k != "default"),
-    key=len,
-    reverse=True,
-)
+DEFAULT_LEDGER_PATH = Path(".local/ledger.jsonl")
 
 
 def parse_bool(val: Any) -> bool:
@@ -69,32 +33,41 @@ def parse_bool(val: Any) -> bool:
     raise ValueError(f"Cannot parse '{val}' as boolean")
 
 
-def get_model_rates(model_name: str) -> tuple[float, float, float]:
-    """Retrieve pricing rates for a given model per 1M tokens (most-specific match first)."""
-    norm = model_name.strip().lower()
-    if norm in MODEL_PRICING_PER_MILLION:
-        return MODEL_PRICING_PER_MILLION[norm]
-    for key in _SORTED_PRICING_KEYS:
-        if key in norm:
-            return MODEL_PRICING_PER_MILLION[key]
-    return MODEL_PRICING_PER_MILLION["default"]
+def _safe_parse_bool(val: Any) -> bool:
+    try:
+        return parse_bool(val)
+    except ValueError:
+        return False
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
 
 
 def calculate_record_cost(record: dict[str, Any]) -> float:
-    """Calculate the estimated USD cost of a single telemetry record."""
-    rates = get_model_rates(record.get("model", "default"))
+    """Calculate the estimated USD cost of a single telemetry record using official reference rates."""
+    rates = get_model_rates(str(record.get("model", "default")))
     rate_uncached, rate_cached, rate_output = rates
 
-    input_tokens = int(record.get("input_tokens", 0))
-    cached_tokens = int(record.get("cached_input_tokens", 0))
-    output_tokens = int(record.get("output_tokens", 0))
+    input_tokens = _safe_int(record.get("input_tokens", 0))
+    cached_tokens = _safe_int(record.get("cached_input_tokens", 0))
+    output_tokens = _safe_int(record.get("output_tokens", 0))
 
-    cost = (
+    return (
         (input_tokens / 1_000_000.0) * rate_uncached
         + (cached_tokens / 1_000_000.0) * rate_cached
         + (output_tokens / 1_000_000.0) * rate_output
     )
-    return cost
 
 
 def record_telemetry(
@@ -110,7 +83,7 @@ def record_telemetry(
     reasoning_output_tokens: int,
     retries: int,
     elapsed_seconds: float,
-    ledger_path: str | Path = "agy_ledger.jsonl",
+    ledger_path: str | Path = DEFAULT_LEDGER_PATH,
     timestamp: str | None = None,
 ) -> dict[str, Any]:
     """Record a telemetry event to a JSONL file without saving prompts."""
@@ -174,25 +147,43 @@ def compute_summary(
     variant_filter: str | None = None,
 ) -> dict[str, Any]:
     """Aggregate metrics and compute cost_per_accepted_outcome by variant."""
+    valid_records: list[dict[str, Any]] = []
+    skipped_invalid = 0
+    for r in records:
+        if not isinstance(r, dict):
+            skipped_invalid += 1
+            continue
+        try:
+            # Validate accepted field (tolerate malformed rows by skipping with warning)
+            parse_bool(r.get("accepted", False))
+        except ValueError:
+            skipped_invalid += 1
+            continue
+        valid_records.append(r)
+
+    if skipped_invalid:
+        sys.stderr.write(f"[agy_ledger warning] Skipped {skipped_invalid} malformed record(s).\n")
+
+    records = valid_records
     if variant_filter:
         records = [r for r in records if r.get("variant") == variant_filter]
 
     variants: dict[str, list[dict[str, Any]]] = {}
     for r in records:
-        v = r.get("variant", "unknown")
+        v = str(r.get("variant", "unknown"))
         variants.setdefault(v, []).append(r)
 
     variant_summaries: dict[str, Any] = {}
 
     for v_name, v_records in variants.items():
         total_tasks = len(v_records)
-        accepted_tasks = sum(1 for r in v_records if parse_bool(r.get("accepted", False)))
+        accepted_tasks = sum(1 for r in v_records if _safe_parse_bool(r.get("accepted", False)))
         acc_rate = (accepted_tasks / total_tasks) if total_tasks > 0 else 0.0
 
-        total_input = sum(int(r.get("input_tokens", 0)) for r in v_records)
-        total_cached = sum(int(r.get("cached_input_tokens", 0)) for r in v_records)
-        total_output = sum(int(r.get("output_tokens", 0)) for r in v_records)
-        total_reasoning = sum(int(r.get("reasoning_output_tokens", 0)) for r in v_records)
+        total_input = sum(_safe_int(r.get("input_tokens", 0)) for r in v_records)
+        total_cached = sum(_safe_int(r.get("cached_input_tokens", 0)) for r in v_records)
+        total_output = sum(_safe_int(r.get("output_tokens", 0)) for r in v_records)
+        total_reasoning = sum(_safe_int(r.get("reasoning_output_tokens", 0)) for r in v_records)
         total_all_tokens = total_input + total_cached + total_output
 
         total_prompt_tokens = total_input + total_cached
@@ -206,10 +197,10 @@ def compute_summary(
             (total_cost / accepted_tasks) if accepted_tasks > 0 else None
         )
 
-        total_retries = sum(int(r.get("retries", 0)) for r in v_records)
+        total_retries = sum(_safe_int(r.get("retries", 0)) for r in v_records)
         avg_retries = (total_retries / total_tasks) if total_tasks > 0 else 0.0
 
-        total_elapsed = sum(float(r.get("elapsed_seconds", 0.0)) for r in v_records)
+        total_elapsed = sum(_safe_float(r.get("elapsed_seconds", 0.0)) for r in v_records)
         avg_elapsed = (total_elapsed / total_tasks) if total_tasks > 0 else 0.0
 
         variant_summaries[v_name] = {
@@ -235,16 +226,17 @@ def compute_summary(
 
     # Overall summary across all included records
     total_tasks_all = len(records)
-    accepted_tasks_all = sum(1 for r in records if parse_bool(r.get("accepted", False)))
+    accepted_tasks_all = sum(1 for r in records if _safe_parse_bool(r.get("accepted", False)))
     all_cost = sum(calculate_record_cost(r) for r in records)
-    all_input = sum(int(r.get("input_tokens", 0)) for r in records)
-    all_cached = sum(int(r.get("cached_input_tokens", 0)) for r in records)
-    all_output = sum(int(r.get("output_tokens", 0)) for r in records)
+    all_input = sum(_safe_int(r.get("input_tokens", 0)) for r in records)
+    all_cached = sum(_safe_int(r.get("cached_input_tokens", 0)) for r in records)
+    all_output = sum(_safe_int(r.get("output_tokens", 0)) for r in records)
     all_prompt = all_input + all_cached
 
     overall = {
         "total_records": total_tasks_all,
         "accepted_records": accepted_tasks_all,
+        "skipped_invalid_records": skipped_invalid,
         "overall_acceptance_rate": (
             round(accepted_tasks_all / total_tasks_all, 4) if total_tasks_all > 0 else 0.0
         ),
@@ -310,7 +302,7 @@ def format_summary_table(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Token Guard Gemini Telemetry Ledger"
     )
@@ -330,16 +322,16 @@ def main() -> int:
     p_record.add_argument("--reasoning-output-tokens", type=int, required=True, help="Reasoning tokens")
     p_record.add_argument("--retries", type=int, required=True, help="Number of retries")
     p_record.add_argument("--elapsed-seconds", type=float, required=True, help="Elapsed time in seconds")
-    p_record.add_argument("--ledger", default="agy_ledger.jsonl", help="Path to JSONL ledger file")
+    p_record.add_argument("--ledger", default=str(DEFAULT_LEDGER_PATH), help="Path to JSONL ledger file")
     p_record.add_argument("--timestamp", help="Optional ISO timestamp override")
 
     # summary subcommand
     p_summary = subparsers.add_parser("summary", help="Aggregate metrics from JSONL ledger")
-    p_summary.add_argument("--ledger", default="agy_ledger.jsonl", help="Path to JSONL ledger file")
+    p_summary.add_argument("--ledger", default=str(DEFAULT_LEDGER_PATH), help="Path to JSONL ledger file")
     p_summary.add_argument("--variant", help="Filter by specific variant")
     p_summary.add_argument("--json", action="store_true", help="Output summary in JSON format")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not args.command:
         parser.print_help()

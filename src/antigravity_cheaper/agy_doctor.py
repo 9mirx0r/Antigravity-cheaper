@@ -56,22 +56,24 @@ def _check_runtime_and_path() -> CheckResult:
     notes.append(f"agy={'yes' if agy_path else 'no'}")
 
     broken_bins: list[str] = []
-    clean_env = {k: v for k, v in os.environ.items() if k.upper() != "PYTHONPATH"}
-    for label, bpath in (("agyc", agyc_path), ("agy-mcp-server", mcp_bin)):
-        if not bpath:
-            continue
-        try:
-            proc = subprocess.run(
-                [bpath, "--version"] if label == "agyc" else [bpath, "--test"],
-                capture_output=True,
-                text=True,
-                timeout=8,
-                env=clean_env,
-            )
-            if proc.returncode != 0:
+    with tempfile.TemporaryDirectory(prefix="agyc_doctor_rt_") as rt_tmp:
+        clean_env = {k: v for k, v in os.environ.items() if k.upper() != "PYTHONPATH"}
+        clean_env["AGY_CHEAPER_TELEMETRY_PATH"] = str(Path(rt_tmp) / "rt_tel.json")
+        for label, bpath in (("agyc", agyc_path), ("agy-mcp-server", mcp_bin)):
+            if not bpath:
+                continue
+            try:
+                proc = subprocess.run(
+                    [bpath, "--version"] if label == "agyc" else [bpath, "--test"],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    env=clean_env,
+                )
+                if proc.returncode != 0:
+                    broken_bins.append(f"{label} ({bpath})")
+            except Exception:
                 broken_bins.append(f"{label} ({bpath})")
-        except Exception:
-            broken_bins.append(f"{label} ({bpath})")
 
     elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
     if broken_bins:
@@ -212,6 +214,7 @@ def _check_mcp_live_subprocess(root_dir: Path, entry: dict[str, Any] | None) -> 
     # running `agyc install` or `agyc doctor` from $HOME / %TEMP% never times out scanning
     # millions of unrelated user files.
     with tempfile.TemporaryDirectory(prefix="agyc_doctor_probe_") as probe_dir:
+        env["AGY_CHEAPER_TELEMETRY_PATH"] = str(Path(probe_dir) / "probe_telemetry.json")
         (Path(probe_dir) / "probe_module.py").write_text(
             "def health_check(x: int) -> int:\n    return x + 1\n",
             encoding="utf-8",
@@ -324,58 +327,85 @@ def _check_pretooluse_hook(root_dir: Path) -> CheckResult:
     ]
 
     # Test canonical noise_sanitizer subprocess with real Antigravity 2.0 camelCase payload
-    env = os.environ.copy()
-    src_dir = root_dir / "src"
-    if src_dir.is_dir():
-        env["PYTHONPATH"] = str(src_dir) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    # inside an isolated temp telemetry sandbox and verify REAL exit-code preservation (`exit 3`).
+    with tempfile.TemporaryDirectory(prefix="agyc_doctor_hook_") as hook_tmp:
+        env = os.environ.copy()
+        env["AGY_CHEAPER_TELEMETRY_PATH"] = str(Path(hook_tmp) / "hook_tel.json")
+        src_dir = root_dir / "src"
+        if src_dir.is_dir():
+            env["PYTHONPATH"] = str(src_dir) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
 
-    sample_payload = {
-        "conversationId": "doctor-selftest",
-        "workspacePaths": [str(root_dir)],
-        "cwd": str(root_dir),
-        "hookEventName": "PreToolUse",
-        "toolCall": {
-            "id": "toolu_doctor_01",
-            "name": "run_command",
-            "args": {"CommandLine": "uv run pytest tests/"},
-        },
-    }
+        sample_payload = {
+            "conversationId": "doctor-selftest",
+            "workspacePaths": [hook_tmp],
+            "cwd": hook_tmp,
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "id": "toolu_doctor_01",
+                "name": "run_command",
+                "args": {"CommandLine": "pytest -v tests/"},
+            },
+        }
 
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "antigravity_cheaper.noise_sanitizer"],
-            input=json.dumps(sample_payload),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=10,
-            env=env,
-        )
-        resp = json.loads(proc.stdout)
-        wrapped_cmd = resp.get("overwrite", {}).get("CommandLine", "")
-        preserves_exit = "exit" in wrapped_cmd.lower()
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "antigravity_cheaper.noise_sanitizer"],
+                input=json.dumps(sample_payload),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=10,
+                env=env,
+            )
+            resp = json.loads(proc.stdout)
+            wrapped_cmd = resp.get("overwrite", {}).get("CommandLine", "")
 
-        # Idempotency check: feeding wrapped command back must return allow without overwrite
-        sample_payload["toolCall"]["args"]["CommandLine"] = wrapped_cmd
-        proc2 = subprocess.run(
-            [sys.executable, "-m", "antigravity_cheaper.noise_sanitizer"],
-            input=json.dumps(sample_payload),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=10,
-            env=env,
-        )
-        resp2 = json.loads(proc2.stdout)
-        idempotent = resp2.get("decision") == "allow" and "overwrite" not in resp2
-    except Exception as exc:
-        return CheckResult(
-            name="PreToolUse Hook (noise_sanitizer)",
-            status="FAIL",
-            summary=f"Hook subprocess failed: {exc}",
-            fix_hint="Reinstall package and run `agyc setup --with-hook`.",
-            latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-        )
+            # Real execution test: replace `pytest -v tests/` with a failing python exit(3) command
+            # and verify the wrapper actually propagates returncode == 3.
+            if sys.platform == "win32":
+                py_exit3 = f"& '{sys.executable}' -c 'import sys; print(1); sys.exit(3)'"
+            else:
+                py_exit3 = f'"{sys.executable}" -c "import sys; print(1); sys.exit(3)"'
+            exec_wrapped = wrapped_cmd.replace("pytest -v tests/", py_exit3)
+            if sys.platform == "win32":
+                ec_proc = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", exec_wrapped],
+                    cwd=hook_tmp,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+            else:
+                ec_proc = subprocess.run(
+                    ["sh", "-c", exec_wrapped],
+                    cwd=hook_tmp,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+            preserves_exit = ec_proc.returncode == 3
+
+            # Idempotency check: feeding wrapped command back must return allow without overwrite
+            sample_payload["toolCall"]["args"]["CommandLine"] = wrapped_cmd
+            proc2 = subprocess.run(
+                [sys.executable, "-m", "antigravity_cheaper.noise_sanitizer"],
+                input=json.dumps(sample_payload),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=10,
+                env=env,
+            )
+            resp2 = json.loads(proc2.stdout)
+            idempotent = resp2.get("decision") == "allow" and "overwrite" not in resp2
+        except Exception as exc:
+            return CheckResult(
+                name="PreToolUse Hook (noise_sanitizer)",
+                status="FAIL",
+                summary=f"Hook subprocess failed: {exc}",
+                fix_hint="Reinstall package and run `agyc setup --with-hook`.",
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            )
 
     elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
 
@@ -383,9 +413,9 @@ def _check_pretooluse_hook(root_dir: Path) -> CheckResult:
         return CheckResult(
             name="PreToolUse Hook (noise_sanitizer)",
             status="FAIL",
-            summary="Hook failed exit-code preservation or idempotency check",
+            summary="Hook failed real exit-code preservation (expected 3) or idempotency check",
             detail=f"preserves_exit={preserves_exit}, idempotent={idempotent}",
-            fix_hint="Upgrade antigravity-cheaper to v1.2.0+.",
+            fix_hint=f"Upgrade antigravity-cheaper to v{__version__}+.",
             latency_ms=elapsed,
         )
 
@@ -422,17 +452,27 @@ def _check_pretooluse_hook(root_dir: Path) -> CheckResult:
             latency_ms=elapsed,
         )
 
+    from . import agy_telemetry
+
+    tel = agy_telemetry.get_savings_summary()
+    real_ev = int(tel.get("real_conversation_events", 0))
+    live_note = (
+        f"live sessions verified ({real_ev:,} real events, last {tel.get('last_real_conversation_ago', 'never')})"
+        if real_ev > 0
+        else "armed (no real Antigravity conversation event recorded yet)"
+    )
+
     return CheckResult(
         name="PreToolUse Hook (noise_sanitizer)",
         status="PASS",
-        summary=f"camelCase contract, exit-code preservation & idempotency verified ({len(hook_files)} config(s))",
+        summary=f"Real exit-code=3, camelCase & idempotency verified ({len(hook_files)} config(s)) | {live_note}",
         detail=", ".join(str(p) for p in hook_files),
         latency_ms=elapsed,
     )
 
 
 def _check_rules_and_skills(root_dir: Path) -> CheckResult:
-    """Validate Antigravity rule byte limit (<24 KB) and SKILL.md YAML frontmatter."""
+    """Validate ALL discovered Antigravity rules (<24 KB cap) and token-guard SKILL.md frontmatter."""
     t0 = time.perf_counter()
     home = Path.home()
 
@@ -449,17 +489,19 @@ def _check_rules_and_skills(root_dir: Path) -> CheckResult:
         home / ".gemini" / "config" / "skills" / "token-guard" / "SKILL.md",
     ]
 
-    found_rule = next((p for p in rule_candidates if p.is_file()), None)
+    found_rules = [p for p in rule_candidates if p.is_file()]
     found_skill = next((p for p in skill_candidates if p.is_file()), None)
     issues: list[str] = []
 
-    rule_bytes = 0
-    if found_rule:
-        rule_bytes = found_rule.stat().st_size
-        if rule_bytes > RULE_MAX_BYTES:
-            issues.append(f"Rule exceeds Antigravity 24KB cap ({rule_bytes} B)")
+    max_rule_bytes = 0
+    if found_rules:
+        for rp in found_rules:
+            sz = rp.stat().st_size
+            max_rule_bytes = max(max_rule_bytes, sz)
+            if sz > RULE_MAX_BYTES:
+                issues.append(f"Rule {rp.name} exceeds Antigravity 24KB cap ({sz:,} B)")
     else:
-        issues.append("No token_discipline rule found")
+        issues.append("No token_discipline/AGENTS rule found")
 
     if found_skill:
         txt = found_skill.read_text(encoding="utf-8", errors="replace")
@@ -474,15 +516,15 @@ def _check_rules_and_skills(root_dir: Path) -> CheckResult:
             name="Rules & Skills Compliance",
             status="WARN",
             summary="; ".join(issues),
-            fix_hint="Run `agyc setup --all` to install rules and the token-guard skill.",
+            fix_hint="Run `agyc install` or `agyc setup --all` to install rules and the token-guard skill.",
             latency_ms=elapsed,
         )
 
     return CheckResult(
         name="Rules & Skills Compliance",
         status="PASS",
-        summary=f"Rule OK ({rule_bytes:,} B / 24,000 B cap) & token-guard SKILL.md valid",
-        detail=f"Rule: {found_rule} | Skill: {found_skill}",
+        summary=f"{len(found_rules)} rule(s) OK (max {max_rule_bytes:,} B / 24,000 B cap) & token-guard SKILL.md valid",
+        detail=f"Rules: {', '.join(str(p) for p in found_rules[:2])} | Skill: {found_skill}",
         latency_ms=elapsed,
     )
 
@@ -581,9 +623,10 @@ def _check_native_plugin(root_dir: Path) -> CheckResult:
     elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
     return CheckResult(
         name="Antigravity Native Plugin",
-        status="PASS",
-        summary=f"Manifest valid ({manifest['name']} v{manifest['version']}; agy CLI not on PATH for strict check)",
+        status="WARN",
+        summary=f"Manifest JSON valid ({manifest['name']} v{manifest['version']}), but `agy` CLI not on PATH for strict validation",
         detail=str(plugin_dir),
+        fix_hint="Install Google Antigravity CLI (`agy`) to run `agy plugin validate --strict`.",
         latency_ms=elapsed,
     )
 

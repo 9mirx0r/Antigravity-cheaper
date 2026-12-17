@@ -141,13 +141,11 @@ def main(argv: list[str] | None = None) -> int:
         return _load("agy_stats").main(rest)
 
     if cmd in ("map", "subgraph", "summary", "path", "causal"):
-        sys.argv = ["agy-repomap", cmd] + rest
-        res = _load("agy_repomap").main()
+        res = _load("agy_repomap").main([cmd] + rest)
         return res if isinstance(res, int) else 0
 
     if cmd in ("skeleton", "symbols"):
-        sys.argv = ["agy-ast", cmd] + rest
-        res = _load("agy_ast").main()
+        res = _load("agy_ast").main([cmd] + rest)
         return res if isinstance(res, int) else 0
 
     if cmd in ("pack", "expand"):
@@ -165,13 +163,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd in ("lock", "prefix"):
         sub, remaining = _split_subcommand(rest, ("build", "verify"), "build")
-        sys.argv = ["agy-prefix-lock", sub] + remaining
-        res = _load("agy_prefix_lock").main()
+        res = _load("agy_prefix_lock").main([sub] + remaining)
         return res if isinstance(res, int) else 0
 
     if cmd == "memory":
-        sys.argv = ["agy-memory"] + rest
-        res = _load("agy_memory").main()
+        res = _load("agy_memory").main(rest)
         return res if isinstance(res, int) else 0
 
     if cmd == "pipeline":
@@ -185,15 +181,13 @@ def main(argv: list[str] | None = None) -> int:
         res = _load("agy_handoff").main()
         return res if isinstance(res, int) else 0
 
-    if cmd == "ledger":
+    if cmd in ("ledger",):
         sub, remaining = _split_subcommand(rest, ("record", "summary"), "summary")
-        sys.argv = ["agy-ledger", sub] + remaining
-        res = _load("agy_ledger").main()
+        res = _load("agy_ledger").main([sub] + remaining)
         return res if isinstance(res, int) else 0
 
     if cmd == "server":
-        sys.argv = ["agy-mcp-server"] + rest
-        res = _load("agy_mcp_server").main()
+        res = _load("agy_mcp_server").main(rest)
         return res if isinstance(res, int) else 0
 
     print(f"Unknown command: '{cmd}'. Run 'agyc --help' for available commands.", file=sys.stderr)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "antigravity-cheaper"
-version = "1.4.0"
+version = "1.5.0"
 description = "Zero-dependency context optimization toolkit, stdio MCP symbol server, MCP App & Antigravity plugin"
 readme = "README.md"
 authors = [{ name = "9mirx0r", email = "300786992+9mirx0r@users.noreply.github.com" }]
@@ -67,6 +67,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 antigravity_cheaper = [
+    "_assets/*",
     "_plugin_bundle/*.json",
     "_plugin_bundle/*.md",
     "_plugin_bundle/assets/*",
@@ -75,8 +76,8 @@ antigravity_cheaper = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", ".agents/skills/token-guard/tests"]
-pythonpath = ["src", ".agents/skills/token-guard/scripts", ".agents/scripts"]
+testpaths = ["tests"]
+pythonpath = ["src"]
 addopts = "--import-mode=importlib"
 norecursedirs = ["benchmarks", "assets", ".git", ".venv", "dist", "build"]
 

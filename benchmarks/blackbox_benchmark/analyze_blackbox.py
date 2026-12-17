@@ -9,10 +9,11 @@ Reads both subagent transcripts and computes:
 - Estimated cost
 """
 
+import argparse
 import json
 import sys
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
 
 
 MODEL_PRICING = {
