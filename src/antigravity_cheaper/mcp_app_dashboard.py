@@ -533,7 +533,7 @@ __EMBEDDED_FONT_CSS__
       <div class="card-label">Context Reduction</div>
       <div id="kpi-reduction" class="card-value clay">0.0%</div>
       <div class="meter" aria-hidden="true"><div id="kpi-meter" class="meter-fill"></div></div>
-      <div id="kpi-usd-ref" class="card-sub">API ref est.: $0.00 Pro · $0.00 Flash</div>
+      <div id="kpi-usd-ref" class="card-sub">Extends Neon quota · BYOK ref: $0.00</div>
     </div>
     <div class="card">
       <div class="card-label">Actions Protected (24/7)</div>
@@ -596,7 +596,7 @@ __EMBEDDED_FONT_CSS__
         </tbody>
       </table>
       <div class="footnote">
-        API reference estimates use official Gemini Developer API paid-tier input rates (Gemini 2.5 Pro $1.25/1M, Gemini 2.5 Flash $0.30/1M; ai.google.dev/gemini-api/docs/pricing). Antigravity subscription quotas differ from API billing. Typography: Atkinson Hyperlegible Next (SIL OFL 1.1).
+        Token Guard directly extends Antigravity subscription quota for Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, and Orchestrator by cutting wasted input tokens. Optional BYOK dollar estimates use Gemini Developer API paid-tier reference rates ($1.25/1M flagship input, $0.30/1M fast input; ai.google.dev/gemini-api/docs/pricing). Typography: Atkinson Hyperlegible Next (SIL OFL 1.1).
       </div>
     </div>
   </details>
@@ -696,8 +696,7 @@ __EMBEDDED_FONT_CSS__
     document.getElementById("kpi-reduction").textContent = overallPct.toFixed(1) + "%";
     document.getElementById("kpi-meter").style.width = overallPct.toFixed(1) + "%";
     document.getElementById("kpi-usd-ref").textContent =
-      "API ref est.: $" + Number(mcp.estimated_usd_saved_pro || 0).toFixed(2) + " Pro · $" +
-      Number(mcp.estimated_usd_saved_flash || 0).toFixed(2) + " Flash";
+      "Extends Neon quota · BYOK ~$" + Number(mcp.estimated_usd_saved_pro || 0).toFixed(2);
 
     document.getElementById("kpi-actions").textContent = fmtNum(totalActions);
     document.getElementById("kpi-actions-sub").textContent =

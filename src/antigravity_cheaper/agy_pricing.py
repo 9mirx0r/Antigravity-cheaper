@@ -25,8 +25,20 @@ OFFICIAL_MODEL_PRICING: dict[str, tuple[float, float, float]] = {
     "gemini-2.5-flash-lite": (0.10, 0.01, 0.40),
 }
 
-# Explicit family/legacy aliases mapped transparently to official tiers
+# Explicit Antigravity & family model aliases mapped transparently to API reference tiers.
+# Note: Antigravity's flagship Gemini 4 Neon, Gemini 4 Carbon, and Gemini 4 Hydrogen run on
+# Antigravity subscription quota / AI credits; mapping them here lets local ledgers estimate
+# BYOK / API-equivalent spend when users pass --model gemini-4-neon, etc.
 MODEL_PRICING_ALIASES: dict[str, str] = {
+    "gemini-4-neon-xhigh": "gemini-2.5-pro",
+    "gemini-4-neon": "gemini-2.5-pro",
+    "gemini-4-carbon": "gemini-2.5-pro",
+    "gemini-4-argon": "gemini-2.5-pro",
+    "gemini-4-hydrogen": "gemini-2.5-flash",
+    "gemini-3.1-pro": "gemini-2.5-pro",
+    "gemini-3.8-flash": "gemini-2.5-flash",
+    "gemini-3.7-flash": "gemini-2.5-flash",
+    "gemini-3.6-flash": "gemini-2.5-flash",
     "gemini-pro": "gemini-2.5-pro",
     "gemini-1.5-pro": "gemini-2.5-pro",
     "gemini-2.0-pro": "gemini-2.5-pro",

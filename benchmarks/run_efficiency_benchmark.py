@@ -33,15 +33,16 @@ from antigravity_cheaper import (  # noqa: E402
     agy_mcp_server,
     agy_pack,
     agy_prefix_lock,
+    agy_pricing,
     agy_repomap,
     noise_sanitizer,
 )
 
-# Current reference API rates per 1,000,000 tokens (USD):
-# (uncached_input, cached_input_90pct_off, output)
+# Official Gemini Developer API paid-tier rates per 1,000,000 tokens (USD),
+# synced with agy_pricing.py (https://ai.google.dev/gemini-api/docs/pricing).
 PRICING_TIERS: dict[str, tuple[float, float, float]] = {
-    "gemini_flash": (0.15, 0.015, 0.60),
-    "gemini_pro": (1.25, 0.125, 5.00),
+    "gemini_flash": agy_pricing.OFFICIAL_MODEL_PRICING["gemini-2.5-flash"],
+    "gemini_pro": agy_pricing.OFFICIAL_MODEL_PRICING["gemini-2.5-pro"],
 }
 
 
