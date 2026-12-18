@@ -186,9 +186,11 @@ def _sanitize_target_label(target: str | None) -> str:
         return ""
     cleaned = re.sub(r"[\r\n\t]+", " ", str(target)).strip()
     if "\\" in cleaned or "/" in cleaned:
-        parts = cleaned.split(" ", 1)
-        base = Path(parts[0]).name
-        cleaned = f"{base} {parts[1]}" if len(parts) > 1 and parts[1].startswith("(L") else base
+        # Split on both separators explicitly: on POSIX, Path() does not treat "\\" as a separator.
+        m = re.match(r"^(\S+?)(?:\s+(\(L[^)]*\)))?$", cleaned)
+        head, suffix = (m.group(1), m.group(2)) if m else (cleaned.split(" ", 1)[0], None)
+        base = re.split(r"[\\/]+", head.rstrip("\\/"))[-1]
+        cleaned = f"{base} {suffix}" if suffix else base
     return cleaned[:48]
 
 
