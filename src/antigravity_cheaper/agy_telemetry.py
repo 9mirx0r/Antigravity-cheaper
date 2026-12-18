@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
-"""Prompt-free, concurrency-safe live token-savings & 24/7 guard telemetry store (agy_telemetry.py).
+"""Prompt-free, O(1) concurrency-safe live token-savings & guard telemetry (agy_telemetry.py).
 
-Design guarantees (v1.5.0):
-- Concurrency-safe: appends events to an append-only JSONL journal under a cross-platform
-  file lock (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX), preventing lost updates
-  under parallel hook or MCP invocations.
-- Honest separation: explicitly separates **measured** savings (e.g. real bounded `read_file`
-  slices where skipped bytes are known) from **estimated** savings (counterfactual MCP
-  baselines and rewritten/blocked commands).
-- Real-conversation tracking: records `real_conversation_events` only when a genuine
-  Antigravity `conversationId` (not `doctor-selftest`) is present, so `agyc doctor` and the
-  dashboard can honestly report whether hooks have fired inside real IDE/App/CLI sessions.
-- Strict isolation: supports `AGY_CHEAPER_TELEMETRY_PATH`, `AGY_CHEAPER_TELEMETRY_DIR`, and
-  `AGY_CHEAPER_DATA_DIR` so self-tests, doctor, and unit tests never pollute user counters.
-- Single pricing source: imports official Gemini API reference rates from `agy_pricing.py`.
+Design guarantees (v1.6.0):
+- Constant-time hook writes (O(1)): `record_guard_event` and `record_mcp_call` append a
+  single JSON line under a cross-platform advisory file lock (`msvcrt.locking` on Windows,
+  `fcntl.flock` on POSIX) without re-reading the journal.
+- Incremental snapshot + automatic compaction: `load_telemetry` tracks `journal_offset`
+  and compacts the JSONL journal into the aggregate snapshot once it exceeds 2 MB (or
+  2,000 new lines), keeping read & write latency bounded forever.
+- Honest accounting:
+  * **Measured (Direct Hook Intervention)**: exact tokens trimmed when the hook directly
+    rewrites a read (`read_rewritten`) or truncates command output (`cmd_truncated`).
+  * **Estimated (Counterfactuals)**:
+    - Bounded `read_file` slices (`read_bounded`) are deduplicated per `(conv_id, file_key)`
+      so paging a file in 10 chunks credits at most 1× the file size per conversation, and
+      are explicitly classified as counterfactual estimates (not measured).
+    - MCP symbol lookups (`get_repo_map`, `get_file_skeleton`) and shell guards are labeled
+      as counterfactual estimates.
+- Lock degradation tracking: records `unlocked_writes` if the 5s lock timeout expires.
+- Strict isolation: supports `AGY_CHEAPER_TELEMETRY_PATH`, `AGY_CHEAPER_TELEMETRY_DIR`,
+  and `AGY_CHEAPER_DATA_DIR` so tests and `agyc doctor` never pollute user counters.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -32,6 +39,9 @@ from typing import Any
 from .agy_pricing import FLASH_INPUT_USD_PER_M, PRO_INPUT_USD_PER_M
 
 MAX_PROJECTS_TRACKED = 25
+MAX_DEDUP_ENTRIES = 512
+JOURNAL_COMPACT_BYTES = 2 * 1024 * 1024  # 2 MB
+JOURNAL_COMPACT_LINES = 2_000
 
 _TEMP_PROJECT_RE = re.compile(
     r"^(?:tmp[a-z0-9_]{5,}|pytest-[a-z0-9_.-]+|agyc_doctor_probe_.*)$",
@@ -68,8 +78,8 @@ def _lock_path_for(summary_path: Path) -> Path:
 
 
 @contextlib.contextmanager
-def _file_lock(lock_path: Path, timeout_s: float = 5.0) -> Iterator[None]:
-    """Cross-platform advisory file lock using stdlib only (msvcrt on Windows, fcntl on POSIX)."""
+def _file_lock(lock_path: Path, timeout_s: float = 5.0) -> Iterator[bool]:
+    """Cross-platform advisory file lock using stdlib only; yields True if lock acquired."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
     deadline = time.monotonic() + timeout_s
@@ -92,7 +102,7 @@ def _file_lock(lock_path: Path, timeout_s: float = 5.0) -> Iterator[None]:
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.005)
-        yield
+        yield locked
     finally:
         if locked:
             try:
@@ -123,11 +133,18 @@ def _empty_guard_state() -> dict[str, Any]:
         "reads_checked": 0,
         "bounded_reads": 0,
         "large_reads_guarded": 0,
+        "large_reads_rewritten": 0,
         "hook_baseline_tokens": 0,
         "hook_tokens_saved": 0,
+        # Strictly direct hook interventions (rewrites / direct truncations)
         "measured_tokens_saved": 0,
         "measured_baseline_tokens": 0,
+        # Counterfactuals (deduplicated bounded-slice avoidance + shell/deny estimates)
+        "estimated_sliced_tokens_avoided": 0,
+        "estimated_sliced_baseline_tokens": 0,
         "estimated_hook_tokens_saved": 0,
+        "sliced_file_caps": {},
+        "unlocked_writes": 0,
         "last_event_utc": None,
         "last_real_conversation_utc": None,
         "last_event_kind": None,
@@ -138,7 +155,8 @@ def _empty_guard_state() -> dict[str, Any]:
 
 def _empty_state() -> dict[str, Any]:
     return {
-        "version": 4,
+        "version": 5,
+        "journal_offset": 0,
         "calls_total": 0,
         "calls_by_tool": {},
         "cache_hits": 0,
@@ -158,6 +176,15 @@ def _sanitize_project_name(project_name: str | None) -> str:
     if not name or name.lower() in {".", "..", "temp", "tmp"} or _TEMP_PROJECT_RE.match(name):
         return ""
     return name[:64]
+
+
+def make_file_dedup_key(conversation_id: str | None, file_path: str | Path | None) -> str:
+    """Create a short non-PII deduplication key for `(conversation_id, file_path)`."""
+    if not file_path:
+        return ""
+    conv = (conversation_id or "anon").strip()
+    raw = f"{conv}::{Path(file_path).as_posix().lower()}"
+    return hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
 
 def _bump_project(guard: dict[str, Any], project_name: str | None) -> str:
@@ -183,6 +210,8 @@ def _apply_event(state: dict[str, Any], ev: dict[str, Any]) -> None:
     if ts:
         state["last_updated_utc"] = ts
     guard = state.setdefault("guard", _empty_guard_state())
+    if ev.get("unlocked"):
+        guard["unlocked_writes"] = int(guard.get("unlocked_writes", 0)) + 1
 
     if etype == "mcp":
         tool_name = str(ev.get("tool") or "unknown")
@@ -214,7 +243,9 @@ def _apply_event(state: dict[str, Any], ev: dict[str, Any]) -> None:
         kind = str(ev.get("kind") or "")
         saved = max(0, int(ev.get("saved") or 0))
         base = max(saved, int(ev.get("baseline") or 0)) if saved > 0 else max(0, int(ev.get("baseline") or 0))
-        measured = bool(ev.get("measured", kind == "read_bounded"))
+        # Direct interventions (read_rewritten / cmd_truncated) are truly measured;
+        # bounded read_file slices are counterfactual estimates deduplicated per (conv, file).
+        direct_measured = bool(ev.get("measured", False)) and kind in ("read_rewritten", "cmd_truncated")
         real_conv = bool(ev.get("real_conv", False))
 
         guard["events_total"] = int(guard.get("events_total", 0)) + 1
@@ -225,27 +256,66 @@ def _apply_event(state: dict[str, Any], ev: dict[str, Any]) -> None:
         if ts:
             guard["last_event_utc"] = ts
         guard["last_event_kind"] = kind
-        guard["hook_tokens_saved"] = int(guard.get("hook_tokens_saved", 0)) + saved
-        guard["hook_baseline_tokens"] = int(guard.get("hook_baseline_tokens", 0)) + base
 
-        if measured:
+        if kind == "read_bounded":
+            # Deduplicate per (conversation, file) so paging one file in 10 chunks
+            # credits at most 1x the file's full size instead of 9x.
+            dedup_key = str(ev.get("file_key") or "")
+            credited_saved = saved
+            credited_base = base
+            if dedup_key and saved > 0:
+                caps = guard.get("sliced_file_caps")
+                if not isinstance(caps, dict):
+                    caps = {}
+                    guard["sliced_file_caps"] = caps
+                prev = caps.get(dedup_key)
+                if isinstance(prev, list) and len(prev) == 2:
+                    prev_saved, prev_base = int(prev[0]), int(prev[1])
+                    # Credit only the marginal increase up to the single-file cap
+                    max_single_file = max(base, prev_base)
+                    new_total_saved = min(max_single_file, max(prev_saved, saved))
+                    credited_saved = max(0, new_total_saved - prev_saved)
+                    credited_base = max(0, max_single_file - prev_base)
+                    caps[dedup_key] = [new_total_saved, max_single_file]
+                else:
+                    caps[dedup_key] = [saved, base]
+                    if len(caps) > MAX_DEDUP_ENTRIES:
+                        # Drop oldest entry (Python 3.7+ preserves insertion order)
+                        oldest = next(iter(caps))
+                        del caps[oldest]
+
+            guard["estimated_sliced_tokens_avoided"] = (
+                int(guard.get("estimated_sliced_tokens_avoided", 0)) + credited_saved
+            )
+            guard["estimated_sliced_baseline_tokens"] = (
+                int(guard.get("estimated_sliced_baseline_tokens", 0)) + credited_base
+            )
+            guard["hook_tokens_saved"] = int(guard.get("hook_tokens_saved", 0)) + credited_saved
+            guard["hook_baseline_tokens"] = int(guard.get("hook_baseline_tokens", 0)) + credited_base
+        elif direct_measured:
             guard["measured_tokens_saved"] = int(guard.get("measured_tokens_saved", 0)) + saved
             guard["measured_baseline_tokens"] = int(guard.get("measured_baseline_tokens", 0)) + base
+            guard["hook_tokens_saved"] = int(guard.get("hook_tokens_saved", 0)) + saved
+            guard["hook_baseline_tokens"] = int(guard.get("hook_baseline_tokens", 0)) + base
         else:
             guard["estimated_hook_tokens_saved"] = int(guard.get("estimated_hook_tokens_saved", 0)) + saved
+            guard["hook_tokens_saved"] = int(guard.get("hook_tokens_saved", 0)) + saved
+            guard["hook_baseline_tokens"] = int(guard.get("hook_baseline_tokens", 0)) + base
 
-        if kind in ("cmd_allow", "cmd_sanitized", "cmd_blocked"):
+        if kind in ("cmd_allow", "cmd_sanitized", "cmd_blocked", "cmd_truncated"):
             guard["commands_checked"] = int(guard.get("commands_checked", 0)) + 1
-            if kind == "cmd_sanitized":
+            if kind in ("cmd_sanitized", "cmd_truncated"):
                 guard["commands_sanitized"] = int(guard.get("commands_sanitized", 0)) + 1
             elif kind == "cmd_blocked":
                 guard["dumps_blocked"] = int(guard.get("dumps_blocked", 0)) + 1
-        elif kind in ("read_allow", "read_bounded", "read_guarded"):
+        elif kind in ("read_allow", "read_bounded", "read_guarded", "read_rewritten"):
             guard["reads_checked"] = int(guard.get("reads_checked", 0)) + 1
             if kind == "read_bounded":
                 guard["bounded_reads"] = int(guard.get("bounded_reads", 0)) + 1
             elif kind == "read_guarded":
                 guard["large_reads_guarded"] = int(guard.get("large_reads_guarded", 0)) + 1
+            elif kind == "read_rewritten":
+                guard["large_reads_rewritten"] = int(guard.get("large_reads_rewritten", 0)) + 1
 
         _bump_project(guard, ev.get("project"))
 
@@ -264,6 +334,15 @@ def _load_base_snapshot(target: Path) -> dict[str, Any]:
         guard_merged = _empty_guard_state()
         if isinstance(data.get("guard"), dict):
             guard_merged.update(data["guard"])
+        # Migrate v4 snapshots where bounded read counterfactuals lived under measured_tokens_saved
+        if int(data.get("version", 0)) < 5 and guard_merged.get("bounded_reads", 0) > 0:
+            legacy_m = int(guard_merged.get("measured_tokens_saved", 0))
+            legacy_mb = int(guard_merged.get("measured_baseline_tokens", 0))
+            if legacy_m > 0 and int(guard_merged.get("estimated_sliced_tokens_avoided", 0)) == 0:
+                guard_merged["estimated_sliced_tokens_avoided"] = legacy_m
+                guard_merged["estimated_sliced_baseline_tokens"] = legacy_mb
+                guard_merged["measured_tokens_saved"] = 0
+                guard_merged["measured_baseline_tokens"] = 0
         raw_projects = guard_merged.get("projects_seen")
         if isinstance(raw_projects, dict):
             guard_merged["projects_seen"] = {
@@ -279,36 +358,103 @@ def _load_base_snapshot(target: Path) -> dict[str, Any]:
         return _empty_state()
 
 
-def load_telemetry(path: Path | None = None) -> dict[str, Any]:
-    """Load unified telemetry state (legacy snapshot + append-only JSONL journal)."""
+def _write_snapshot_unlocked(target: Path, state: dict[str, Any]) -> None:
+    if target.suffix.lower() == ".jsonl":
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def compact_telemetry(path: Path | None = None) -> dict[str, Any]:
+    """Fold the JSONL journal into the aggregate snapshot and truncate the journal under lock."""
     target = path or get_telemetry_path()
-    state = _load_base_snapshot(target)
     events_file = _events_path_for(target)
+    lock_file = _lock_path_for(target)
+    with _file_lock(lock_file):
+        state = _load_base_snapshot(target)
+        offset = max(0, int(state.get("journal_offset", 0)))
+        if events_file.is_file():
+            try:
+                file_size = events_file.stat().st_size
+                if offset > file_size:
+                    offset = 0
+                with events_file.open("rb") as fb:
+                    fb.seek(offset)
+                    for raw_bytes in fb:
+                        line = raw_bytes.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        try:
+                            ev = json.loads(line)
+                            if isinstance(ev, dict):
+                                _apply_event(state, ev)
+                        except json.JSONDecodeError:
+                            continue
+                state["version"] = 5
+                state["journal_offset"] = 0
+                if target.suffix.lower() != ".jsonl":
+                    _write_snapshot_unlocked(target, state)
+                    events_file.write_bytes(b"")
+            except OSError:
+                pass
+        return state
+
+
+def load_telemetry(path: Path | None = None, *, compact_if_large: bool = True) -> dict[str, Any]:
+    """Load unified telemetry state incrementally from snapshot + unread journal tail."""
+    target = path or get_telemetry_path()
+    events_file = _events_path_for(target)
+
+    if compact_if_large and target.suffix.lower() != ".jsonl" and events_file.is_file():
+        try:
+            if events_file.stat().st_size >= JOURNAL_COMPACT_BYTES:
+                return compact_telemetry(target)
+        except OSError:
+            pass
+
+    state = _load_base_snapshot(target)
+    offset = max(0, int(state.get("journal_offset", 0)))
+    replayed = 0
+
     if events_file.is_file():
         try:
-            with events_file.open("r", encoding="utf-8", errors="replace") as f:
-                for raw_line in f:
-                    line = raw_line.strip()
+            file_size = events_file.stat().st_size
+            if offset > file_size:
+                offset = 0
+            with events_file.open("rb") as fb:
+                fb.seek(offset)
+                for raw_bytes in fb:
+                    line = raw_bytes.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
                     try:
                         ev = json.loads(line)
                         if isinstance(ev, dict):
                             _apply_event(state, ev)
+                            replayed += 1
                     except json.JSONDecodeError:
                         continue
         except OSError:
             pass
+
+    if compact_if_large and target.suffix.lower() != ".jsonl" and replayed >= JOURNAL_COMPACT_LINES:
+        return compact_telemetry(target)
+
     return state
 
 
 def _append_event(event: dict[str, Any], path: Path | None = None) -> None:
+    """O(1) concurrency-safe event append — never replays the journal."""
     target = path or get_telemetry_path()
     events_file = _events_path_for(target)
     lock_file = _lock_path_for(target)
-    line = json.dumps(event, separators=(",", ":")) + "\n"
     try:
-        with _file_lock(lock_file):
+        with _file_lock(lock_file) as acquired:
+            if not acquired:
+                event = {**event, "unlocked": True}
+            line = json.dumps(event, separators=(",", ":")) + "\n"
             events_file.parent.mkdir(parents=True, exist_ok=True)
             with events_file.open("a", encoding="utf-8") as f:
                 f.write(line)
@@ -324,8 +470,9 @@ def record_mcp_call(
     cache_hit: bool | None = None,
     path: Path | None = None,
     project_name: str | None = None,
+    return_state: bool = False,
 ) -> dict[str, Any]:
-    """Record a single MCP tool execution's counterfactual token estimate and heartbeat."""
+    """Record a single MCP tool execution in O(1) without re-reading the journal."""
     now_iso = datetime.now(timezone.utc).isoformat()
     ev = {
         "type": "mcp",
@@ -337,7 +484,7 @@ def record_mcp_call(
         "project": _sanitize_project_name(project_name),
     }
     _append_event(ev, path)
-    return load_telemetry(path)
+    return load_telemetry(path) if return_state else ev
 
 
 def record_guard_event(
@@ -348,11 +495,13 @@ def record_guard_event(
     path: Path | None = None,
     measured: bool | None = None,
     real_conversation: bool = False,
+    file_key: str | None = None,
+    return_state: bool = False,
 ) -> dict[str, Any]:
-    """Record a 24/7 PreToolUse Guard event (run_command or read_file) and live heartbeat."""
+    """Record a 24/7 PreToolUse Guard event in O(1) without re-reading the journal."""
     now_iso = datetime.now(timezone.utc).isoformat()
-    is_measured = (event_kind == "read_bounded") if measured is None else bool(measured)
-    ev = {
+    is_measured = (event_kind in ("read_rewritten", "cmd_truncated")) if measured is None else bool(measured)
+    ev: dict[str, Any] = {
         "type": "guard",
         "ts": now_iso,
         "kind": str(event_kind),
@@ -362,8 +511,10 @@ def record_guard_event(
         "real_conv": bool(real_conversation),
         "project": _sanitize_project_name(project_name),
     }
+    if file_key:
+        ev["file_key"] = file_key
     _append_event(ev, path)
-    return load_telemetry(path)
+    return load_telemetry(path) if return_state else ev
 
 
 def format_relative_age(iso_ts: str | None) -> str:
@@ -399,17 +550,14 @@ def reset_telemetry(path: Path | None = None) -> dict[str, Any]:
             if events_file.is_file():
                 events_file.unlink()
             if target.suffix.lower() != ".jsonl":
-                target.parent.mkdir(parents=True, exist_ok=True)
-                tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-                tmp.write_text(json.dumps(fresh, indent=2) + "\n", encoding="utf-8")
-                tmp.replace(target)
+                _write_snapshot_unlocked(target, fresh)
     except Exception:
         pass
     return fresh
 
 
 def get_savings_summary(path: Path | None = None) -> dict[str, Any]:
-    """Return enriched live MCP + 24/7 Guard metrics separating measured vs estimated savings."""
+    """Return enriched live MCP + 24/7 Guard metrics with honest Measured vs Estimated buckets."""
     state = load_telemetry(path)
     mcp_base = int(state.get("baseline_tokens_avoided", 0))
     mcp_saved = int(state.get("tokens_saved", 0))
@@ -417,13 +565,18 @@ def get_savings_summary(path: Path | None = None) -> dict[str, Any]:
     misses = int(state.get("cache_misses", 0))
     guard = state.get("guard") or _empty_guard_state()
 
+    # Truly measured: direct hook interventions (rewrite / truncation)
     measured_saved = int(guard.get("measured_tokens_saved", 0))
     measured_base = max(measured_saved, int(guard.get("measured_baseline_tokens", 0)))
+
+    # Counterfactual estimates: deduplicated sliced reads + shell guards + MCP maps/skeletons
+    sliced_avoided = int(guard.get("estimated_sliced_tokens_avoided", 0))
+    sliced_base = max(sliced_avoided, int(guard.get("estimated_sliced_baseline_tokens", 0)))
     est_hook_saved = int(guard.get("estimated_hook_tokens_saved", 0))
-    hook_saved = int(guard.get("hook_tokens_saved", measured_saved + est_hook_saved))
+    hook_saved = int(guard.get("hook_tokens_saved", measured_saved + sliced_avoided + est_hook_saved))
     hook_base = max(hook_saved, int(guard.get("hook_baseline_tokens", 0)))
 
-    estimated_saved = mcp_saved + est_hook_saved
+    estimated_saved = mcp_saved + sliced_avoided + est_hook_saved
     total_saved = mcp_saved + hook_saved
     total_base = mcp_base + hook_base
 
@@ -445,6 +598,8 @@ def get_savings_summary(path: Path | None = None) -> dict[str, Any]:
         "measured_tokens_saved": measured_saved,
         "measured_baseline_tokens": measured_base,
         "measured_reduction_pct": measured_reduction_pct,
+        "sliced_tokens_avoided": sliced_avoided,
+        "sliced_baseline_tokens": sliced_base,
         "estimated_tokens_saved": estimated_saved,
         "total_tokens_saved": total_saved,
         "total_baseline_tokens": total_base,
@@ -455,6 +610,7 @@ def get_savings_summary(path: Path | None = None) -> dict[str, Any]:
         "estimated_usd_saved_pro": round((total_saved / 1_000_000.0) * PRO_INPUT_USD_PER_M, 6),
         "measured_usd_saved_flash": round((measured_saved / 1_000_000.0) * FLASH_INPUT_USD_PER_M, 6),
         "measured_usd_saved_pro": round((measured_saved / 1_000_000.0) * PRO_INPUT_USD_PER_M, 6),
+        "unlocked_writes": int(guard.get("unlocked_writes", 0)),
         "guard_status": guard_status,
         "real_conversation_events": real_conv_events,
         "last_real_conversation_ago": format_relative_age(guard.get("last_real_conversation_utc")),

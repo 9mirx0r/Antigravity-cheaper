@@ -1,9 +1,9 @@
 {
-  "version": "1.5.0",
+  "version": "1.6.0",
   "methodology": {
     "token_estimator": "agy_repomap.estimate_tokens (~3.7 chars/token BPE code heuristic)",
-    "mcp_schema_tax_tokens_per_turn": 839,
-    "prefix_lock_tokens": 3123,
+    "mcp_schema_tax_tokens_per_turn": 1092,
+    "prefix_lock_tokens": 3376,
     "pricing_per_1m_usd": {
       "gemini_flash": {
         "uncached_input": 0.3,
@@ -24,8 +24,8 @@
       "baseline_raw_tokens": 11269,
       "cheaper_chars": 10649,
       "cheaper_raw_tokens": 2879,
-      "cheaper_with_schema_tax_tokens": 3718,
-      "raw_token_delta_pct": -67.0
+      "cheaper_with_schema_tax_tokens": 3971,
+      "raw_token_delta_pct": -64.8
     },
     "w2_polyglot_ast_interfaces": {
       "description": "4 multi-language modules (Python, TS multiline, Go multiline, Rust lifetimes)",
@@ -45,13 +45,13 @@
       "delta_vs_capped_2500_pct": -97.9
     },
     "w4_self_audit_src": {
-      "description": "Production package src/antigravity_cheaper (21 Python modules)",
-      "baseline_chars": 421885,
-      "baseline_raw_tokens": 114023,
-      "cheaper_chars": 37805,
-      "cheaper_raw_tokens": 10218,
-      "cheaper_with_schema_tax_tokens": 11057,
-      "raw_token_delta_pct": -90.3
+      "description": "Production package src/antigravity_cheaper (22 Python modules)",
+      "baseline_chars": 507376,
+      "baseline_raw_tokens": 137129,
+      "cheaper_chars": 41276,
+      "cheaper_raw_tokens": 11156,
+      "cheaper_with_schema_tax_tokens": 12248,
+      "raw_token_delta_pct": -91.1
     }
   },
   "session_20_turns": {
@@ -64,17 +64,17 @@
       "effective_cache_hit_pct": 64.9
     },
     "antigravity_cheaper": {
-      "total_raw_input_tokens": 134676,
-      "uncached_input_tokens": 28134,
-      "cached_input_tokens": 106542,
+      "total_raw_input_tokens": 139736,
+      "uncached_input_tokens": 28387,
+      "cached_input_tokens": 111349,
       "output_tokens": 10400,
-      "total_tokens_all": 145076,
-      "effective_cache_hit_pct": 79.1,
-      "mcp_schema_tax_included_total": 16780
+      "total_tokens_all": 150136,
+      "effective_cache_hit_pct": 79.7,
+      "mcp_schema_tax_included_total": 21840
     },
     "deltas": {
-      "raw_input_tokens_pct": -96.1,
-      "total_tokens_pct": -95.8,
+      "raw_input_tokens_pct": -95.9,
+      "total_tokens_pct": -95.6,
       "cost_vs_baseline_no_cache_flash_pct": -96.4,
       "cost_vs_baseline_70pct_cache_flash_pct": -91.8,
       "cost_vs_baseline_no_cache_pro_pct": -96.5,
@@ -90,8 +90,8 @@
         "pro_usd": 1.908075
       },
       "antigravity_cheaper_v1_1": {
-        "flash_usd": 0.037636,
-        "pro_usd": 0.152485
+        "flash_usd": 0.037857,
+        "pro_usd": 0.153402
       }
     },
     "turn_by_turn": [
@@ -99,149 +99,149 @@
         "turn": 1,
         "baseline_turn_input": 7434,
         "baseline_cumulative_input": 7434,
-        "cheaper_turn_input": 4562,
-        "cheaper_cumulative_input": 4562
+        "cheaper_turn_input": 4815,
+        "cheaper_cumulative_input": 4815
       },
       {
         "turn": 2,
         "baseline_turn_input": 13718,
         "baseline_cumulative_input": 21152,
-        "cheaper_turn_input": 6521,
-        "cheaper_cumulative_input": 11083
+        "cheaper_turn_input": 6774,
+        "cheaper_cumulative_input": 11589
       },
       {
         "turn": 3,
         "baseline_turn_input": 17073,
         "baseline_cumulative_input": 38225,
-        "cheaper_turn_input": 8050,
-        "cheaper_cumulative_input": 19133
+        "cheaper_turn_input": 8303,
+        "cheaper_cumulative_input": 19892
       },
       {
         "turn": 4,
         "baseline_turn_input": 81575,
         "baseline_cumulative_input": 119800,
-        "cheaper_turn_input": 9942,
-        "cheaper_cumulative_input": 29075
+        "cheaper_turn_input": 10195,
+        "cheaper_cumulative_input": 30087
       },
       {
         "turn": 5,
         "baseline_turn_input": 86725,
         "baseline_cumulative_input": 206525,
-        "cheaper_turn_input": 11112,
-        "cheaper_cumulative_input": 40187
+        "cheaper_turn_input": 11365,
+        "cheaper_cumulative_input": 41452
       },
       {
         "turn": 6,
         "baseline_turn_input": 91175,
         "baseline_cumulative_input": 297700,
-        "cheaper_turn_input": 4273,
-        "cheaper_cumulative_input": 44460
+        "cheaper_turn_input": 4526,
+        "cheaper_cumulative_input": 45978
       },
       {
         "turn": 7,
         "baseline_turn_input": 155677,
         "baseline_cumulative_input": 453377,
-        "cheaper_turn_input": 5479,
-        "cheaper_cumulative_input": 49939
+        "cheaper_turn_input": 5732,
+        "cheaper_cumulative_input": 51710
       },
       {
         "turn": 8,
         "baseline_turn_input": 160527,
         "baseline_cumulative_input": 613904,
-        "cheaper_turn_input": 6599,
-        "cheaper_cumulative_input": 56538
+        "cheaper_turn_input": 6852,
+        "cheaper_cumulative_input": 58562
       },
       {
         "turn": 9,
         "baseline_turn_input": 164677,
         "baseline_cumulative_input": 778581,
-        "cheaper_turn_input": 7599,
-        "cheaper_cumulative_input": 64137
+        "cheaper_turn_input": 7852,
+        "cheaper_cumulative_input": 66414
       },
       {
         "turn": 10,
         "baseline_turn_input": 168127,
         "baseline_cumulative_input": 946708,
-        "cheaper_turn_input": 8639,
-        "cheaper_cumulative_input": 72776
+        "cheaper_turn_input": 8892,
+        "cheaper_cumulative_input": 75306
       },
       {
         "turn": 11,
         "baseline_turn_input": 232629,
         "baseline_cumulative_input": 1179337,
-        "cheaper_turn_input": 4409,
-        "cheaper_cumulative_input": 77185
+        "cheaper_turn_input": 4662,
+        "cheaper_cumulative_input": 79968
       },
       {
         "turn": 12,
         "baseline_turn_input": 236479,
         "baseline_cumulative_input": 1415816,
-        "cheaper_turn_input": 5429,
-        "cheaper_cumulative_input": 82614
+        "cheaper_turn_input": 5682,
+        "cheaper_cumulative_input": 85650
       },
       {
         "turn": 13,
         "baseline_turn_input": 239729,
         "baseline_cumulative_input": 1655545,
-        "cheaper_turn_input": 6399,
-        "cheaper_cumulative_input": 89013
+        "cheaper_turn_input": 6652,
+        "cheaper_cumulative_input": 92302
       },
       {
         "turn": 14,
         "baseline_turn_input": 244379,
         "baseline_cumulative_input": 1899924,
-        "cheaper_turn_input": 7539,
-        "cheaper_cumulative_input": 96552
+        "cheaper_turn_input": 7792,
+        "cheaper_cumulative_input": 100094
       },
       {
         "turn": 15,
         "baseline_turn_input": 247229,
         "baseline_cumulative_input": 2147153,
-        "cheaper_turn_input": 8479,
-        "cheaper_cumulative_input": 105031
+        "cheaper_turn_input": 8732,
+        "cheaper_cumulative_input": 108826
       },
       {
         "turn": 16,
         "baseline_turn_input": 249679,
         "baseline_cumulative_input": 2396832,
-        "cheaper_turn_input": 4103,
-        "cheaper_cumulative_input": 109134
+        "cheaper_turn_input": 4356,
+        "cheaper_cumulative_input": 113182
       },
       {
         "turn": 17,
         "baseline_turn_input": 253829,
         "baseline_cumulative_input": 2650661,
-        "cheaper_turn_input": 5173,
-        "cheaper_cumulative_input": 114307
+        "cheaper_turn_input": 5426,
+        "cheaper_cumulative_input": 118608
       },
       {
         "turn": 18,
         "baseline_turn_input": 255979,
         "baseline_cumulative_input": 2906640,
-        "cheaper_turn_input": 5973,
-        "cheaper_cumulative_input": 120280
+        "cheaper_turn_input": 6226,
+        "cheaper_cumulative_input": 124834
       },
       {
         "turn": 19,
         "baseline_turn_input": 257829,
         "baseline_cumulative_input": 3164469,
-        "cheaper_turn_input": 6813,
-        "cheaper_cumulative_input": 127093
+        "cheaper_turn_input": 7066,
+        "cheaper_cumulative_input": 131900
       },
       {
         "turn": 20,
         "baseline_turn_input": 259379,
         "baseline_cumulative_input": 3423848,
-        "cheaper_turn_input": 7583,
-        "cheaper_cumulative_input": 134676
+        "cheaper_turn_input": 7836,
+        "cheaper_cumulative_input": 139736
       }
     ]
   },
   "runtime_latency_ms": {
-    "mcp_get_repo_map_cold_48_files_ms": 70.93,
-    "mcp_get_repo_map_warm_cached_ms": 13.73,
-    "mcp_cache_speedup_x": 5.2,
-    "ast_4_polyglot_files_ms": 4.05,
-    "pack_and_expand_15k_line_log_ms": 136.74
+    "mcp_get_repo_map_cold_48_files_ms": 91.07,
+    "mcp_get_repo_map_warm_cached_ms": 8.85,
+    "mcp_cache_speedup_x": 10.3,
+    "ast_4_polyglot_files_ms": 4.96,
+    "pack_and_expand_15k_line_log_ms": 155.21
   }
 }

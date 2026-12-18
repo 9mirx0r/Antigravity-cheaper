@@ -263,7 +263,7 @@ def check_status(
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Token Guard Capsule Tool - Dependency sealing and status verification"
     )
@@ -289,7 +289,7 @@ def main() -> int:
     p_status.add_argument("--capsule", "-p", required=True, help="Path to capsule JSON file")
     p_status.add_argument("--json", action="store_true", help="Output status report in JSON format")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not args.command:
         parser.print_help()

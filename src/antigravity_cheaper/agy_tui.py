@@ -28,6 +28,7 @@ from . import (
     agy_setup,
     agy_stats,
     agy_telemetry,
+    agy_update,
     noise_sanitizer,
 )
 
@@ -298,7 +299,9 @@ def build_textual_app(root_dir: Path):
                         yield Button("Refresh", id="btn-overview-refresh", variant="primary")
                         yield Button("Reset Stats", id="btn-overview-reset", variant="warning")
                         yield Button("Run Doctor ->", id="btn-go-doctor", variant="success")
+                        yield Button("Check / Update", id="btn-overview-update", variant="default")
                         yield Static(f"  Workspace: {self.workspace_root}", classes="kpi-sub")
+                    yield Static("", id="update-status-banner", classes="kpi-sub")
 
                     yield DataTable(id="overview-table")
                     with Vertical(classes="panel"):
@@ -464,6 +467,19 @@ def build_textual_app(root_dir: Path):
                 f"Py/JS/TS/Go/Rust/C# | Static prefix: {cache.get('total_prefix_tokens', 0):,} tok",
             )
 
+            try:
+                upd = agy_update.get_cached_update_status()
+                banner = self.query_one("#update-status-banner", Static)
+                if upd.get("update_available") and upd.get("latest_version"):
+                    banner.update(
+                        f"[bold #d97757]Update available: v{upd['latest_version']} "
+                        f"(installed v{__version__}) — click 'Check / Update' or run `agyc update`[/bold #d97757]"
+                    )
+                else:
+                    banner.update(f"v{__version__} · Click 'Check / Update' to query GitHub Releases")
+            except Exception:
+                pass
+
             led = stats.get("ledger", {})
             if led.get("summary"):
                 ov = led["summary"].get("overall", {})
@@ -477,6 +493,23 @@ def build_textual_app(root_dir: Path):
                 self.query_one("#overview-summary", Static).update(
                     "No JSONL telemetry ledger found in workspace yet. Run `agyc ledger record ...` or benchmarks."
                 )
+
+        @work(thread=True, exclusive=True)
+        def run_update_worker(self) -> None:
+            banner = self.query_one("#update-status-banner", Static)
+            self.call_from_thread(banner.update, "[yellow]Checking GitHub Releases for updates...[/yellow]")
+            status = agy_update.check_latest(force=True, allow_network=True)
+            if not status.get("update_available"):
+                self.call_from_thread(
+                    banner.update,
+                    f"[green]Up to date (v{status.get('current_version', __version__)})[/green]",
+                )
+                return
+            latest = status.get("latest_version", "")
+            self.call_from_thread(banner.update, f"[yellow]Updating to v{latest} (pinned SHA + plugin sync + doctor)...[/yellow]")
+            res = agy_update.apply_update(target_version=f"v{latest}")
+            color = "green" if res.get("ok") else "red"
+            self.call_from_thread(banner.update, f"[{color}]{res.get('message', '')}[/{color}]")
 
         @work(thread=True, exclusive=True)
         def run_doctor_worker(self) -> None:
@@ -618,6 +651,8 @@ def build_textual_app(root_dir: Path):
                 self.refresh_overview_worker()
             elif bid == "btn-go-doctor":
                 self.action_trigger_doctor()
+            elif bid == "btn-overview-update":
+                self.run_update_worker()
             elif bid == "btn-run-doctor":
                 self.run_doctor_worker()
             elif bid == "btn-setup-dry":

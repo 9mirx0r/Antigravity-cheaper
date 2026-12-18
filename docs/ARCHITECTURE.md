@@ -1,4 +1,4 @@
-# Technical Architecture (`v1.5.0`)
+# Technical Architecture (`v1.6.0`)
 
 How **Antigravity-Cheaper** works internally, what runs on every tool call, and what stays optional.
 
@@ -6,14 +6,14 @@ How **Antigravity-Cheaper** works internally, what runs on every tool call, and 
 
 ## 1. Two Active Layers
 
-The core package uses only the Python standard library (zero runtime dependencies) and runs locally with zero network traffic:
+The core package uses only the Python standard library (zero runtime dependencies) and runs locally with zero background network traffic unless you explicitly opt into update checks:
 
 ```text
 Workspace files & terminal output
                │
                ▼
-  [ 24/7 PreToolUse Guard · noise_sanitizer.py ]
-               │  Quote-aware shell parser, read_file >250L guard, log tailer
+  [ O(1) 24/7 PreToolUse Guard · noise_sanitizer.py ]
+               │  Segment-span shell parser, read_file >250L guard, log tailer
                ▼
   [ AST Skeletonizer & Slicer · agy_ast.py, agy_pack.py ]
                │  Body elision (Never-Worse check), SHA-256 bounded slices
@@ -22,24 +22,23 @@ Workspace files & terminal output
                │  git ls-files / .gitignore discovery, budget-fitted ranking
                ▼
   [ Cached Stdio MCP Server & MCP App · agy_mcp_server.py ]
-               │  mtime cache, workspace-anchored JSON-RPC 2.0, offline UI
+               │  mtime cache, anchored workspace, nonce-guarded reset, offline UI
                ▼
-  [ Locked JSONL Telemetry · agy_telemetry.py, agy_pricing.py ]
-               │  msvcrt/fcntl file locks, Measured vs. Estimated counters
+  [ Locked O(1) Telemetry & Updater · agy_telemetry.py, agy_pricing.py, agy_update.py ]
+               │  2 MB auto-compaction, deduped counterfactuals, SHA-pinned updates
 ```
 
 ---
 
-## 2. 24/7 PreToolUse Guard (`noise_sanitizer.py`)
+## 2. O(1) 24/7 PreToolUse Guard (`noise_sanitizer.py`)
 
-`agy-sanitize` reads Antigravity's camelCase `PreToolUse` JSON payload (`cwd`, `workspacePaths`, `conversationId`, `toolCall`) for both `read_file` and `run_command`:
+`agy-sanitize` reads Antigravity's camelCase `PreToolUse` JSON payload (`cwd`, `workspacePaths`, `conversationId`, `toolCall`) for both `read_file` and `run_command`, prints and flushes its JSON decision **before** appending telemetry in O(1) time:
 
-- **Quote-aware shell parser**: Splits `&&`, `||`, `;`, and `|` only outside quotes so strings like `git commit -m "fix; pytest"` are never misclassified as test runs.
-- **Test runner wrapper**: Wraps `pytest` (including `pytest -v`), `npm test`, `cargo test`, `go test`, and similar commands while skipping `--watch`/`--watchAll`/`-w` and case-sensitive info flags (`-V`, `--version`, `-h`, `--help`). Full output goes to `.gemini/scratch/test_output.log`, only the tail returns to context, and POSIX subshells / PowerShell scriptblocks keep the exact exit code without closing persistent shells.
-- **File dump guard (`cat`/`type`/`Get-Content`)**: Checks every subcommand in a chain, skips flags, handles absolute paths, and never blocks nonexistent files.
-- **`git log` cap**: Rewrites unpaged `git log` and `git -C <repo> log` to include `-n 15 --oneline` (configurable via `antigravity-cheaper.toml`).
-- **`read_file` guard**: Measures exact skipped tokens whenever a bounded slice (`StartLine`/`EndLine`) runs. Unbounded reads of source/XML/log files over 250 lines outside verified agent config roots (`~/.gemini`, `.agents`, `plugins/antigravity-cheaper`) are denied by default, or auto-bounded to lines `1..N` when `read_guard_mode = "rewrite"` is set in `antigravity-cheaper.toml`.
-- **Isolated telemetry**: Hook decisions are returned even if the telemetry file is locked, read-only, or malformed.
+- **Segment-span shell parser**: `_split_command_segments_with_spans` tracks exact character offsets outside quotes so `git log` rewrites alter ONLY the matched segment (never touching `git commit -m "fix git log"` or an earlier bounded `git log -n 3`).
+- **Test runner wrapper**: Wraps `pytest` (including `pytest -v`), `poetry/pipenv/hatch/pdm/uv run`, `jest -w 4`, `npm test`, `cargo test`, `go test`, `tox`, and `make test` while excluding `--watch`/`--watchAll`/`vitest -w` and case-sensitive info flags (`-V`, `--version`, `-h`, `--help`). Creates `.gemini/scratch/.gitignore` (`*`), saves full output to `.gemini/scratch/test_output.log`, and propagates exit codes safely via POSIX subshells `(...)` or PowerShell `& { ...; $global:LASTEXITCODE = $__agy_ec; if ($__agy_ec -ne 0) { $host.SetShouldExit($__agy_ec) } }` without closing persistent shells.
+- **File dump guard (`cat`/`type`/`Get-Content`)**: Checks every subcommand in a chain, skips flags, handles absolute paths, allows stdout redirections (`cat big.log > copy.log`), rejects inverted `grep -v` / `Select-String -NotMatch` non-paging, and never blocks nonexistent files.
+- **`git log` cap**: Skips all git global flags (`-C <dir>`, `-c k=v`, `--no-pager`, `--git-dir`, `--work-tree`) and inserts `-n 15 --oneline` strictly after the `log` token.
+- **`read_file` guard**: Unbounded reads of source/XML/log files over 250 lines outside verified agent config roots (`~/.gemini`, `.agents`, `plugins/antigravity-cheaper`) are denied by default, or auto-bounded to lines `1..N` (`read_rewritten`, counted as a direct measured intervention) when `read_guard_mode = "rewrite"` is set in `antigravity-cheaper.toml`. Caller-supplied bounded slices (`read_bounded`) are logged as counterfactual estimates deduplicated at most 1× per `(conversationId, file_path)`.
 
 ---
 
@@ -47,32 +46,16 @@ Workspace files & terminal output
 
 Implements JSON-RPC 2.0 over `stdio` (`2024-11-05` to `2025-11-25`):
 
-- **Workspace root anchoring**: Resolves default `root_dir` from explicit tool arguments, MCP `initialize` `rootUri`/`workspaceFolders`, `AGY_WORKSPACE_ROOT`, or `cwd`, and rejects path traversal outside `root_dir`.
-- **Schema validation**: Validates `params` (returning `-32602` on non-object params while preserving `id`) and checks every tool argument against `TOOLS_SCHEMA`, setting `isError: true` on all failures.
-- **mtime + size graph cache**: Serves repeat `get_repo_map` and `get_symbol_subgraph` queries in ~14 ms (5.2× faster than cold scan) and invalidates automatically when any tracked file changes.
-
-### Tools
-- `get_repo_map(root_dir, budget_tokens=1200, focus_file)`
-- `get_file_skeleton(file_path, root_dir, style="ellipsis")` — Python, JS/TS, Go, Rust, C# (enforces a Never-Worse size guard and returns an error on unsupported extensions).
-- `get_bounded_slice(file_path, contains, root_dir, context=2, max_chars=2000)` — relative paths resolve against `root_dir`.
-- `get_symbol_subgraph(symbol_name, root_dir)`
-- `open_token_dashboard(root_dir)` — Serves the self-contained MCP App (`ui://antigravity-cheaper/dashboard.html`) with `aux_pane` and `global` entrypoints, embedded **Atkinson Hyperlegible Next** WOFF2 font, and `event.source === window.parent` message checking.
-- `reset_token_dashboard(root_dir)` — UI-only tool (`_meta.ui.visibility = ["app"]`) hidden from the model so only the dashboard button can clear stats.
+- **Workspace root anchoring**: Resolves workspace root from MCP `initialize` roots or `AGY_WORKSPACE_ROOT` and rejects explicit `root_dir` arguments that escape that anchored boundary (`isError: true`).
+- **Schema validation**: Validates `params` (`-32602` on non-object params while preserving `id`) and checks every tool argument against `TOOLS_SCHEMA`, returning `isError: true` on all failures.
+- **Session-nonce protection**: Each `MCPServer` instance generates a random 24-byte `ui_nonce` injected solely into `resources/read` HTML (`ui://antigravity-cheaper/dashboard.html`). Both `reset_token_dashboard` and the opt-in `apply_update` tool (`_meta.ui.visibility = ["app"]`) require `ui_nonce` to match, blocking unauthorized model calls even on hosts that do not filter app-only tools. `apply_update` additionally enforces terminal opt-in (`allow_dashboard_button = true` in `settings.toml`), exact cached `target_version` match, POSIX-only detached execution (returning a manual fallback on Windows), and read-only progress polling via `get_update_status`.
+- **mtime + size graph cache**: Serves repeat `get_repo_map` and `get_symbol_subgraph` queries in ~9.4 ms (8.8× faster than cold scan) and invalidates automatically when any tracked file changes.
 
 ---
 
-## 4. Symbol Graph & PageRank (`agy_repomap.py`)
+## 4. Telemetry, Pricing & Safe Updates
 
-1. **Discovery**: Runs `git ls-files --cached --others --exclude-standard` inside git repos so nested `.gitignore` rules and negations work out of the box, falling back to an OS walk when `.git` is absent.
-2. **Extraction**: Uses stdlib `ast` for Python and precompiled extractors for JavaScript, TypeScript, Go, Rust, and C#.
-3. **Edge weights**: Discounts ambiguous symbol names by how many files define them:
-   $$W(f_i, f_j) = \sum_{s \in \text{Refs}(f_i) \cap \text{Defs}(f_j)} \frac{1}{|\text{FilesDef}(s)|}$$
-4. **Ranking & budget fit**: Runs Personalized PageRank ($d = 0.85$, tolerance $10^{-6}$) with optional `--focus` boosting (preserving dotfiles like `.github/...`), then steps detail down (`2 -> 1 -> 0`) until output fits inside `budget_tokens`.
-
----
-
-## 5. Telemetry, Quota Framing & Optional Helpers
-
-- **`agy_telemetry.py`**: Appends events to `~/.gemini/config/antigravity-cheaper/mcp_savings_events.jsonl` under cross-platform file locks (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX). Keeps **Measured** read savings separate from **Estimated** MCP/shell savings and distinguishes real Antigravity sessions (`conversationId != "doctor-selftest"`) from diagnostic runs.
-- **`agy_pricing.py`**: Shared token estimator, `antigravity-cheaper.toml` loader, and model pricing map. Antigravity's **Gemini 4 Neon**, **Gemini 4 Carbon**, **Gemini 4 Hydrogen**, and **Orchestrator** run on Antigravity subscription quota / AI credits; model aliases map cleanly to Gemini Developer API reference tiers for users tracking optional BYOK estimates.
-- **Optional local helpers**: `agy_memory.py` (workspace-scoped SQLite+FTS5), `agy_ledger.py` (`.local/ledger.jsonl`), `agy_prefix_lock.py` (workspace rule/file Merkle stability checker), `agy_cache_advisor.py`, `agy_capsule.py`, `agy_handoff.py`, and `agy_pipeline.py` (3-stage JSON checklist blocking `SHIP` when `tests_passed=False`).
+- **`agy_telemetry.py`**: O(1) append-only JSONL journal (`mcp_savings_events.jsonl`) under cross-platform advisory file locks (`msvcrt.locking` / `fcntl.flock`, tracking `unlocked_writes` if the 5s timeout triggers). Automatically compacts the journal into `mcp_savings.json` (`journal_offset = 0`) when the journal hits 2 MB or 2,000 replayed lines. Separates **Direct Measured** interventions (`read_rewritten`) from **Counterfactual Estimates** (`read_bounded` deduplicated per conversation+file, MCP lookups, and shell guards).
+- **`agy_pricing.py`**: Single source of truth for dated official Gemini Developer API paid-tier schedules (`gemini-3.8-flash`, `gemini-4-argon`, `gemini-3.6-flash`, `gemini-3.1-pro`, `gemini-2.5-*`, verified 2026-12-18). Returns `None` from `get_public_api_rates()` for subscription-only models without published per-token tariffs (**Gemini 4 Neon**, **Carbon**, **Hydrogen**, **Orchestrator**). Includes list-aware Python 3.10 TOML fallback and `settings.toml` persistence.
+- **`agy_update.py`**: Opt-in release checker (24h cache + `ETag` 304, strict HTTPS allowlist `api.github.com` / `github.com` / `objects.githubusercontent.com`, fallback `git ls-remote`). Resolves exact 40-char commit SHAs for stable `vX.Y.Z` tags, backs up the plugin outside `plugins/`, executes installer argv lists (`shell=False`), syncs the plugin with the new binary (`--sync-plugin-only`, protecting customized files via `.agyc-manifest.json`), runs `agyc doctor --json`, and rolls back automatically on any FAIL.
+- **Optional local helpers**: `agy_memory.py`, `agy_ledger.py`, `agy_prefix_lock.py`, `agy_cache_advisor.py`, `agy_capsule.py`, `agy_handoff.py`, and `agy_pipeline.py`.

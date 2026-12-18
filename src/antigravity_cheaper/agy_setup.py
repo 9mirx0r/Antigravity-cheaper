@@ -15,17 +15,18 @@ Safety guarantees (v1.5.0):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.resources
 import json
 import os
-import re
 import shutil
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .agy_pricing import DEFAULT_READ_GUARD_LINES
+from .agy_pricing import DEFAULT_READ_GUARD_LINES, load_user_settings, save_user_settings
 
 SERVER_NAME = "agy-symbol-server"
 HOOK_NAME = "noise-sanitizer"
@@ -86,9 +87,15 @@ class ConfigParseError(ValueError):
     """Raised when an existing JSON/JSONC configuration file cannot be safely parsed."""
 
 
-def _strip_jsonc(raw: str) -> str:
-    """Strip // and /* */ comments outside JSON strings and remove trailing commas."""
-    out: list[str] = []
+def _strip_jsonc_with_meta(raw: str) -> tuple[str, bool]:
+    """Strip // and /* */ comments and trailing commas STRICTLY outside JSON strings.
+
+    Returns `(cleaned_json_text, had_comments)`.
+    Never alters commas or `//` sequences inside quoted string values (e.g. URLs).
+    """
+    # Pass 1: remove // and /* */ comments outside strings
+    no_comments: list[str] = []
+    had_comments = False
     i = 0
     n = len(raw)
     in_string = False
@@ -97,7 +104,7 @@ def _strip_jsonc(raw: str) -> str:
     while i < n:
         ch = raw[i]
         if in_string:
-            out.append(ch)
+            no_comments.append(ch)
             if escape:
                 escape = False
             elif ch == "\\":
@@ -109,31 +116,69 @@ def _strip_jsonc(raw: str) -> str:
 
         if ch == '"':
             in_string = True
-            out.append(ch)
+            no_comments.append(ch)
             i += 1
             continue
 
-        # Single-line comment //
         if ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            had_comments = True
             i += 2
             while i < n and raw[i] not in ("\r", "\n"):
                 i += 1
             continue
 
-        # Block comment /* ... */
         if ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            had_comments = True
             i += 2
             while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
                 i += 1
             i += 2
             continue
 
+        no_comments.append(ch)
+        i += 1
+
+    # Pass 2: remove trailing commas before `}` or `]` strictly outside strings
+    src = "".join(no_comments)
+    out: list[str] = []
+    i = 0
+    m = len(src)
+    in_string = False
+    escape = False
+    while i < m:
+        ch = src[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < m and src[j] in (" ", "\t", "\r", "\n"):
+                j += 1
+            if j < m and src[j] in ("}", "]"):
+                i += 1
+                continue
         out.append(ch)
         i += 1
 
-    no_comments = "".join(out)
-    # Remove trailing commas before } or ] (outside strings by scanning again if needed)
-    return re.sub(r",(\s*[}\]])", r"\1", no_comments)
+    return "".join(out), had_comments
+
+
+def _strip_jsonc(raw: str) -> str:
+    """Backward-compatible helper returning cleaned JSON text."""
+    cleaned, _ = _strip_jsonc_with_meta(raw)
+    return cleaned
 
 
 def build_server_entry(
@@ -220,8 +265,6 @@ def get_default_config_locations(target: str = "antigravity") -> list[tuple[str,
     antigravity_candidates = [
         ("Antigravity (Global ~/.gemini/config)", home / ".gemini" / "config" / "mcp_config.json"),
         ("Antigravity IDE (Legacy Global)", home / ".gemini" / "antigravity" / "mcp_config.json"),
-        ("Antigravity (Workspace .agents)", cwd / ".agents" / "mcp_config.json"),
-        ("Antigravity (Workspace .gemini)", cwd / ".gemini" / "antigravity" / "mcp_config.json"),
     ]
     cursor_candidates = [
         ("Cursor (Workspace)", cwd / ".cursor" / "mcp.json"),
@@ -257,46 +300,80 @@ def _scope_root(scope: str, workspace_root: Path | None = None) -> Path:
     return (workspace_root or Path.cwd()).resolve() / ".agents"
 
 
-def read_json_config(path: Path, *, strict: bool = True) -> dict[str, Any]:
-    """Read and parse a JSON/JSONC config file safely.
-
-    If the file exists and cannot be parsed (even after stripping JSONC comments and
-    trailing commas), raises ConfigParseError when `strict=True` so callers never
-    overwrite existing user configurations with an empty dict.
-    """
+def _read_json_config_with_meta(path: Path, *, strict: bool = True) -> tuple[dict[str, Any], bool]:
+    """Read and parse a JSON/JSONC config file safely, returning `(data, had_comments)`."""
     if not path.exists():
-        return {}
+        return {}, False
     raw = path.read_text(encoding="utf-8-sig")
     if not raw.strip():
-        return {}
+        return {}, False
+    had_comments = False
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
+        cleaned, had_comments = _strip_jsonc_with_meta(raw)
         try:
-            data = json.loads(_strip_jsonc(raw))
+            data = json.loads(cleaned)
         except json.JSONDecodeError as exc:
             if strict:
                 raise ConfigParseError(f"Malformed JSON in {path}: {exc}") from exc
             print(f"Warning: Could not parse {path}: {exc}", file=sys.stderr)
-            return {}
+            return {}, False
     if not isinstance(data, dict):
         if strict:
             raise ConfigParseError(f"Expected top-level JSON object in {path}, got {type(data).__name__}")
-        return {}
+        return {}, False
+    return data, had_comments
+
+
+def read_json_config(path: Path, *, strict: bool = True) -> dict[str, Any]:
+    """Read and parse a JSON/JSONC config file safely."""
+    data, _ = _read_json_config_with_meta(path, strict=strict)
     return data
 
 
+def _rotate_backups(target: Path, max_generations: int = 3) -> Path:
+    """Create both a timestamped `.bak` (retaining `max_generations`) and latest `.bak` copy."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    dated_bak = target.with_name(f"{target.name}.{stamp}.bak")
+    latest_bak = target.with_name(f"{target.name}.bak")
+    shutil.copy2(target, dated_bak)
+    shutil.copy2(target, latest_bak)
+    dated_pattern = f"{target.name}.*.bak"
+    older = sorted(target.parent.glob(dated_pattern), key=lambda p: p.name, reverse=True)
+    for stale in older[max_generations:]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+    return dated_bak
+
+
 def write_json_config(path: Path, data: dict[str, Any], dry_run: bool = False, backup: bool = True) -> bool:
-    """Write JSON atomically via temp file + os.replace, saving a .bak copy if path already exists."""
+    """Write JSON atomically preserving symlinks, permissions, and rotating `.bak` copies."""
     if dry_run:
         return True
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if backup and path.is_file():
-        bak_path = path.with_name(f"{path.name}.bak")
-        shutil.copy2(path, bak_path)
-    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp_path, path)
+    real_target = path.resolve() if path.is_symlink() else path
+    real_target.parent.mkdir(parents=True, exist_ok=True)
+    existed = real_target.is_file()
+    if backup and existed:
+        _rotate_backups(real_target, max_generations=3)
+    tmp_path = real_target.with_name(f".{real_target.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if existed:
+            try:
+                shutil.copymode(real_target, tmp_path)
+            except OSError:
+                pass
+        os.replace(tmp_path, real_target)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
     return True
 
 
@@ -310,9 +387,10 @@ def configure_mcp_file(
 ) -> tuple[bool, str]:
     """Inject or remove agy-symbol-server in the specified config file safely."""
     try:
-        data = read_json_config(path, strict=True)
+        data, had_comments = _read_json_config_with_meta(path, strict=True)
     except ConfigParseError as exc:
         return False, f"Refusing to overwrite {path}: {exc}"
+    comment_note = " (JSONC comments stripped; original preserved in .bak)" if had_comments else ""
 
     servers_key = "mcpServers"
     if servers_key not in data or not isinstance(data[servers_key], dict):
@@ -325,7 +403,7 @@ def configure_mcp_file(
             del servers[SERVER_NAME]
             write_json_config(path, data, dry_run=dry_run)
             action = "Would remove" if dry_run else "Removed"
-            return True, f"{action} '{SERVER_NAME}' from {path}"
+            return True, f"{action} '{SERVER_NAME}' from {path}{comment_note}"
         return False, f"'{SERVER_NAME}' was not found in {path}"
 
     server_entry = build_server_entry(mode=mode, python_bin=python_bin, project_dir=project_dir)
@@ -338,7 +416,7 @@ def configure_mcp_file(
     if already_configured:
         return True, f"Already up-to-date in {path}"
     action = "Would register" if dry_run else "Successfully registered"
-    return True, f"{action} '{SERVER_NAME}' in {path}"
+    return True, f"{action} '{SERVER_NAME}' in {path}{comment_note}"
 
 
 def configure_hook_file(
@@ -495,24 +573,79 @@ def _collect_resource_files(src_node: Any, prefix: str = "") -> dict[str, bytes]
     return collected
 
 
-def _sync_bundle_tree(src_node: Any, dest: Path) -> None:
-    """Sync bundle files atomically into dest and prune obsolete files from older versions."""
+MANIFEST_FILENAME = ".agyc-manifest.json"
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sync_bundle_tree(src_node: Any, dest: Path) -> list[str]:
+    """Sync bundle files atomically into dest, preserving user edits via manifest hashes.
+
+    Writes `.agyc-manifest.json` containing SHA-256 digests of managed files. If an existing
+    managed file's hash differs from the previous manifest (user customized it), backs it up
+    as `<name>.user-<timestamp>` before replacing and returns warning notes.
+    """
     expected = _collect_resource_files(src_node)
     dest.mkdir(parents=True, exist_ok=True)
+    preserved_notes: list[str] = []
 
+    manifest_path = dest / MANIFEST_FILENAME
+    prev_hashes: dict[str, str] = {}
+    if manifest_path.is_file():
+        try:
+            prev_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(prev_data, dict) and isinstance(prev_data.get("files"), dict):
+                prev_hashes = {str(k): str(v) for k, v in prev_data["files"].items()}
+        except Exception:
+            prev_hashes = {}
+
+    new_hashes: dict[str, str] = {}
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     # Write/update all expected files atomically
     for rel_posix, payload in expected.items():
         target = dest / Path(rel_posix)
         target.parent.mkdir(parents=True, exist_ok=True)
+        # Protect user-customized files (skipping machine-patched mcp_config.json / hooks.json)
+        if (
+            target.is_file()
+            and rel_posix in prev_hashes
+            and rel_posix not in ("mcp_config.json", "hooks.json")
+        ):
+            try:
+                cur_hash = _sha256_bytes(target.read_bytes())
+                if cur_hash != prev_hashes[rel_posix]:
+                    backup_copy = target.with_name(f"{target.name}.user-{stamp}")
+                    shutil.copy2(target, backup_copy)
+                    preserved_notes.append(f"Backed up customized {rel_posix} -> {backup_copy.name}")
+            except OSError:
+                pass
         tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         tmp.write_bytes(payload)
         os.replace(tmp, target)
+        new_hashes[rel_posix] = _sha256_bytes(payload)
 
-    # Prune stale files not in the new bundle (skipping .bak and ignoring Windows dir locks)
+    # Persist updated manifest atomically
+    manifest_payload = {
+        "version": __version__,
+        "updated_utc": datetime.now(timezone.utc).isoformat(),
+        "files": new_hashes,
+    }
+    mtmp = manifest_path.with_name(f".{MANIFEST_FILENAME}.{os.getpid()}.tmp")
+    mtmp.write_text(json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(mtmp, manifest_path)
+
+    # Prune stale files not in the new bundle (preserving .bak, .user-*, and manifest)
     expected_paths = {(dest / Path(r)).resolve() for r in expected}
+    expected_paths.add(manifest_path.resolve())
     for existing in sorted(dest.rglob("*"), reverse=True):
         if existing.is_file():
-            if existing.suffix == ".bak" or existing.name.endswith(".tmp"):
+            if (
+                existing.suffix == ".bak"
+                or existing.name.endswith(".tmp")
+                or ".user-" in existing.name
+            ):
                 continue
             if existing.resolve() not in expected_paths:
                 try:
@@ -525,6 +658,7 @@ def _sync_bundle_tree(src_node: Any, dest: Path) -> None:
                     existing.rmdir()
             except OSError:
                 pass
+    return preserved_notes
 
 
 def _locate_plugin_bundle(source_plugin_dir: Path | None = None) -> Any | None:
@@ -608,20 +742,27 @@ def deduplicate_global_standalone_configs(
     base = config_dir or (Path.home() / ".gemini" / "config")
     messages: list[str] = []
 
-    mcp_path = base / "mcp_config.json"
-    if mcp_path.is_file():
-        try:
-            data = read_json_config(mcp_path, strict=True)
-        except ConfigParseError as exc:
-            messages.append(f"Skipped deduplication of {mcp_path} ({exc})")
-        else:
-            servers = data.get("mcpServers")
-            if isinstance(servers, dict) and SERVER_NAME in servers:
-                if not dry_run:
-                    del servers[SERVER_NAME]
-                    write_json_config(mcp_path, data)
-                action = "Would remove" if dry_run else "Removed"
-                messages.append(f"{action} duplicate standalone '{SERVER_NAME}' from {mcp_path} (other servers preserved)")
+    mcp_candidates = [base / "mcp_config.json"]
+    default_gemini_cfg = (Path.home() / ".gemini" / "config").resolve()
+    if config_dir is None or base.resolve() == default_gemini_cfg:
+        legacy_mcp = Path.home() / ".gemini" / "antigravity" / "mcp_config.json"
+        if legacy_mcp not in mcp_candidates:
+            mcp_candidates.append(legacy_mcp)
+
+    for mcp_path in mcp_candidates:
+        if mcp_path.is_file():
+            try:
+                data = read_json_config(mcp_path, strict=True)
+            except ConfigParseError as exc:
+                messages.append(f"Skipped deduplication of {mcp_path} ({exc})")
+            else:
+                servers = data.get("mcpServers")
+                if isinstance(servers, dict) and SERVER_NAME in servers:
+                    if not dry_run:
+                        del servers[SERVER_NAME]
+                        write_json_config(mcp_path, data)
+                    action = "Would remove" if dry_run else "Removed"
+                    messages.append(f"{action} duplicate standalone '{SERVER_NAME}' from {mcp_path} (other servers preserved)")
 
     hooks_path = base / "hooks.json"
     if hooks_path.is_file():
@@ -666,9 +807,14 @@ def install_native_plugin(
         return False, "Native plugin bundle (`_plugin_bundle` / `plugins/antigravity-cheaper`) not found."
 
     if not dry_run:
-        _sync_bundle_tree(src, dest)
+        preserved = _sync_bundle_tree(src, dest)
         if resolve_paths:
             _patch_installed_plugin_binaries(dest)
+        if preserved:
+            return True, (
+                f"Installed native Antigravity plugin to {dest} "
+                f"({'; '.join(preserved)})"
+            )
     return True, f"{'Would install' if dry_run else 'Installed'} native Antigravity plugin to {dest}"
 
 
@@ -757,11 +903,20 @@ def install_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--remove", action="store_true", help="Uninstall the Antigravity-Cheaper plugin/config.")
     parser.add_argument(
         "--keep-duplicates",
+        "--keep-standalone",
+        dest="keep_duplicates",
         action="store_true",
         help="Do not remove legacy standalone agy-symbol-server / noise-sanitizer entries from ~/.gemini/config/.",
     )
     parser.add_argument(
+        "--sync-plugin-only",
+        action="store_true",
+        help="Sync the bundled native Antigravity plugin files and binary paths without touching standalone configs or running doctor.",
+    )
+    parser.add_argument(
         "--skip-doctor",
+        "--no-doctor",
+        dest="skip_doctor",
         action="store_true",
         help="Skip the automatic live `agyc doctor` verification after install.",
     )
@@ -770,7 +925,32 @@ def install_main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Keep portable bare command names instead of resolving exact installed binary paths.",
     )
+    parser.add_argument(
+        "--enable-update-check",
+        action="store_true",
+        help="Opt in to daily GitHub release update checks in settings.toml.",
+    )
+    parser.add_argument(
+        "--disable-update-check",
+        action="store_true",
+        help="Disable GitHub release update checks in settings.toml.",
+    )
     args = parser.parse_args(argv)
+    if args.enable_update_check or args.disable_update_check:
+        settings = load_user_settings()
+        settings["updates"]["check"] = bool(args.enable_update_check and not args.disable_update_check)
+        if not args.dry_run:
+            save_user_settings(settings)
+    if args.sync_plugin_only:
+        return run_autopilot_install(
+            workspace_only=False,
+            root_dir=args.root,
+            remove=False,
+            dry_run=args.dry_run,
+            deduplicate=False,
+            run_doctor_check=False,
+            resolve_paths=not args.no_resolve_paths,
+        )
     return run_autopilot_install(
         workspace_only=args.workspace,
         root_dir=args.root,
@@ -815,10 +995,16 @@ def run_setup(
     elif with_hook or with_rule or with_skill:
         base = _scope_root(scope, project_dir)
         targets = [(f"Antigravity ({scope})", base / "mcp_config.json")]
+        if scope == "workspace" and mode == "auto":
+            mode = "tool"
     else:
         all_candidates = get_default_config_locations(target=target)
         existing = [c for c in all_candidates if c[1].exists() or c[1].parent.exists()]
-        targets = existing if existing else [all_candidates[0]]
+        if target == "antigravity":
+            # Write to at most ONE Antigravity config by default to avoid duplicate server entries
+            targets = [existing[0]] if existing else [all_candidates[0]]
+        else:
+            targets = existing if existing else [all_candidates[0]]
 
     for label, path in targets:
         ok, msg = configure_mcp_file(

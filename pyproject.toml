@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "antigravity-cheaper"
-version = "1.5.0"
+version = "1.6.0"
 description = "Zero-dependency context optimization toolkit, stdio MCP symbol server, MCP App & Antigravity plugin"
 readme = "README.md"
 authors = [{ name = "9mirx0r", email = "300786992+9mirx0r@users.noreply.github.com" }]
@@ -38,10 +38,10 @@ Changelog = "https://github.com/9mirx0r/Antigravity-cheaper/releases"
 # agy-mcp-server implements JSON-RPC 2.0 over stdio using Python's standard library only.
 mcp = []
 tui = ["textual>=1.0.0"]
-dev = ["pytest>=8.0.0", "ruff>=0.6.0", "textual>=1.0.0", "build", "twine"]
+dev = ["pytest>=8.0.0", "ruff==0.17.6", "textual>=1.0.0", "build", "twine"]
 
 [dependency-groups]
-dev = ["pytest>=8.0.0", "ruff>=0.6.0", "textual>=1.0.0", "build", "twine"]
+dev = ["pytest>=8.0.0", "ruff==0.17.6", "textual>=1.0.0", "build", "twine"]
 
 [project.scripts]
 agyc = "antigravity_cheaper.cli:main"

@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__, agy_cache_advisor, agy_ledger, agy_telemetry
+from . import __version__, agy_cache_advisor, agy_ledger, agy_pricing, agy_telemetry
 from .agy_repomap import DEFAULT_IGNORES
 
 SOURCE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".cs"}
@@ -189,6 +189,7 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     ev_total = int(guard.get("events_total", 0))
     real_conv = int(mcp.get("real_conversation_events", guard.get("real_conversation_events", 0)))
     measured_saved = int(mcp.get("measured_tokens_saved", 0))
+    sliced_avoided = int(mcp.get("sliced_tokens_avoided", guard.get("estimated_sliced_tokens_avoided", 0)))
     estimated_saved = int(mcp.get("estimated_tokens_saved", 0))
     total_saved = int(mcp.get("total_tokens_saved", mcp.get("tokens_saved", 0)))
     overall_pct = float(mcp.get("overall_reduction_pct", mcp.get("reduction_pct", 0.0)))
@@ -198,7 +199,7 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     projects = guard.get("projects_seen") or {}
 
     if real_conv > 0:
-        guard_badge = "[ACTIVE IN ANTIGRAVITY]"
+        guard_badge = "[ACTIVE (CLIENT SESSIONS)]"
     elif ev_total > 0 or mcp.get("calls_total", 0) > 0:
         guard_badge = "[ACTIVE (LOCAL)]"
     else:
@@ -210,7 +211,8 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     if ev_total > 0:
         lines.append(
             f"    - File Reads:   {guard.get('reads_checked', 0):,} checked | "
-            f"{guard.get('bounded_reads', 0):,} sliced | {guard.get('large_reads_guarded', 0)} blocked"
+            f"{guard.get('bounded_reads', 0):,} sliced | {guard.get('large_reads_guarded', 0)} blocked | "
+            f"{guard.get('large_reads_rewritten', 0)} auto-bounded"
         )
         lines.append(
             f"    - Commands:     {guard.get('commands_checked', 0):,} checked | "
@@ -223,12 +225,15 @@ def format_dashboard(stats: dict[str, Any]) -> str:
             f"{mcp.get('calls_total', 0):,} MCP lookups"
         )
         lines.append(
-            f"    - Breakdown:    {measured_saved:,} measured (sliced reads) + "
-            f"{estimated_saved:,} estimated (MCP/shell)"
+            f"    - Direct/Meas.: {measured_saved:,} tokens (hook auto-rewrites / truncations)"
         )
         lines.append(
-            f"    - API Ref Est.: ${mcp.get('estimated_usd_saved_pro', 0.0):.4f} (2.5 Pro) | "
-            f"${mcp.get('estimated_usd_saved_flash', 0.0):.4f} (2.5 Flash)"
+            f"    - Counterfact.: {sliced_avoided:,} est. (deduped sliced reads) + "
+            f"{max(0, estimated_saved - sliced_avoided):,} est. (MCP/shell)"
+        )
+        lines.append(
+            f"    - BYOK API Ref: ${mcp.get('estimated_usd_saved_pro', 0.0):.4f} (Pro) | "
+            f"${mcp.get('estimated_usd_saved_flash', 0.0):.4f} (Flash) [verified {agy_pricing.PRICING_VERIFIED_DATE}]"
         )
     else:
         lines.append("  Live MCP Savings: [READY] Counts live automatically on your next file read or command")

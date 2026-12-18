@@ -355,7 +355,7 @@ class CognitivePipeline:
         return manifests
 
 
-def main():
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Antigravity Cognitive Pipeline Tool")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -400,7 +400,7 @@ def main():
     status_p = subparsers.add_parser("status", help="Display current pipeline status")
     status_p.add_argument("--state-file", required=True, help="Path to state.json")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.command == "init":
         state = CognitivePipeline.initialize(

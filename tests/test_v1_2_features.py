@@ -312,7 +312,7 @@ class TestV12Features(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         report = agy_doctor.run_doctor(repo_root)
         self.assertIn(report["overall_status"], ("READY", "DEGRADED", "FAILED"))
-        self.assertEqual(len(report["checks"]), 6)
+        self.assertEqual(len(report["checks"]), 7)
 
         by_name = {c["name"]: c for c in report["checks"]}
         self.assertEqual(by_name["Live MCP Stdio Handshake"]["status"], "PASS")

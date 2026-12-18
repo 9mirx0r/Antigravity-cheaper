@@ -46,6 +46,7 @@ Commands:
   Quickstart & Interactive:
     install    One-command autopilot install (Native Plugin + resolved paths + live Doctor)
     uninstall  Remove the installed Antigravity-Cheaper plugin/config cleanly
+    update     Check for new GitHub releases, update safely to release SHA, or rollback
     ui         Launch TUI Pro dashboard, Setup Wizard & Live Lab (Textual / stdlib fallback)
     doctor     Run end-to-end Antigravity readiness checks (MCP stdio, Hook, Rules, Plugin)
 
@@ -106,24 +107,27 @@ def _split_subcommand(args: list[str], allowed: tuple[str, ...], default: str) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    if argv is not None:
-        sys.argv = list(argv)
-    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+    # Dispatch purely via explicit argv lists without mutating global sys.argv (B5)
+    raw_argv = list(argv) if argv is not None else list(sys.argv)
+    if len(raw_argv) < 2 or raw_argv[1] in ("-h", "--help", "help"):
         print_help()
         return 0
 
-    if sys.argv[1] in ("-v", "--version", "version"):
+    if raw_argv[1] in ("-v", "--version", "version"):
         print(f"antigravity-cheaper v{__version__}")
         return 0
 
-    cmd = sys.argv[1].lower()
-    rest = sys.argv[2:]
+    cmd = raw_argv[1].lower()
+    rest = raw_argv[2:]
 
     if cmd in ("install", "init"):
         return _load("agy_setup").install_main(rest)
 
     if cmd == "uninstall":
         return _load("agy_setup").install_main(["--remove"] + rest)
+
+    if cmd in ("update", "upgrade"):
+        return _load("agy_update").main(rest)
 
     if cmd in ("ui", "tui", "wizard"):
         return _load("agy_tui").main(rest)
@@ -149,16 +153,14 @@ def main(argv: list[str] | None = None) -> int:
         return res if isinstance(res, int) else 0
 
     if cmd in ("pack", "expand"):
-        sys.argv = ["agy-pack", cmd] + rest
-        res = _load("agy_pack").main()
+        res = _load("agy_pack").main([cmd] + rest)
         return res if isinstance(res, int) else 0
 
     if cmd in ("sanitize", "clean"):
         return _load("noise_sanitizer").main(rest)
 
     if cmd == "capsule":
-        sys.argv = ["agy-capsule"] + rest
-        res = _load("agy_capsule").main()
+        res = _load("agy_capsule").main(rest)
         return res if isinstance(res, int) else 0
 
     if cmd in ("lock", "prefix"):
@@ -171,14 +173,12 @@ def main(argv: list[str] | None = None) -> int:
         return res if isinstance(res, int) else 0
 
     if cmd == "pipeline":
-        sys.argv = ["agy-pipeline"] + rest
-        res = _load("agy_pipeline").main()
+        res = _load("agy_pipeline").main(rest)
         return res if isinstance(res, int) else 0
 
     if cmd == "handoff":
         sub, remaining = _split_subcommand(rest, ("prepare",), "prepare")
-        sys.argv = ["agy-handoff", sub] + remaining
-        res = _load("agy_handoff").main()
+        res = _load("agy_handoff").main([sub] + remaining)
         return res if isinstance(res, int) else 0
 
     if cmd in ("ledger",):

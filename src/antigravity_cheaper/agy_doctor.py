@@ -172,12 +172,24 @@ def _check_mcp_config(root_dir: Path) -> tuple[CheckResult, dict[str, Any] | Non
             entry,
         )
 
-    extra = f" (+{len(all_paths) - 1} other config)" if len(all_paths) > 1 else ""
+    if len(all_paths) > 1:
+        return (
+            CheckResult(
+                name="Antigravity MCP Config",
+                status="WARN",
+                summary=f"Duplicate MCP registrations detected ({len(all_paths)} configs) — active: {cfg_path.name}",
+                detail=" | ".join(all_paths),
+                fix_hint="Run `agyc install` to deduplicate standalone entries, or remove extra mcp_config.json entries.",
+                latency_ms=elapsed,
+            ),
+            entry,
+        )
+
     return (
         CheckResult(
             name="Antigravity MCP Config",
             status="PASS",
-            summary=f"Registered in {cfg_path.name} ({cmd}){extra}",
+            summary=f"Registered in {cfg_path.name} ({cmd})",
             detail=f"Path: {cfg_path} -> {cmd} {' '.join(entry.get('args', []))}".strip(),
             latency_ms=elapsed,
         ),
@@ -631,7 +643,59 @@ def _check_native_plugin(root_dir: Path) -> CheckResult:
     )
 
 
-def run_doctor(root_dir: Path | str = ".") -> dict[str, Any]:
+def _check_version_and_updates(check_updates: bool = False) -> CheckResult:
+    """Verify installed plugin version matches package version and surface cached/live updates."""
+    t0 = time.perf_counter()
+    installed_plugin_json = Path.home() / ".gemini" / "config" / "plugins" / "antigravity-cheaper" / "plugin.json"
+    installed_plugin_ver: str | None = None
+    if installed_plugin_json.is_file():
+        try:
+            pdata = json.loads(installed_plugin_json.read_text(encoding="utf-8-sig"))
+            if isinstance(pdata, dict) and pdata.get("version"):
+                installed_plugin_ver = str(pdata["version"])
+        except Exception:
+            installed_plugin_ver = "unreadable"
+
+    from . import agy_update
+
+    upd = (
+        agy_update.check_latest(force=True, allow_network=True)
+        if check_updates
+        else agy_update.get_cached_update_status()
+    )
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    if installed_plugin_ver is not None and installed_plugin_ver != __version__:
+        return CheckResult(
+            name="Version & Plugin Parity",
+            status="WARN",
+            summary=f"Plugin drift: package is v{__version__}, installed plugin is v{installed_plugin_ver}",
+            detail=str(installed_plugin_json),
+            fix_hint="Run `agyc install --sync-plugin-only` to sync the installed plugin with the package.",
+            latency_ms=elapsed,
+        )
+
+    if upd.get("update_available") and upd.get("latest_version"):
+        return CheckResult(
+            name="Version & Plugin Parity",
+            status="WARN",
+            summary=f"Update available: v{upd['latest_version']} (installed v{__version__})",
+            detail=str(upd.get("html_url") or ""),
+            fix_hint="Run `agyc update` to upgrade safely to the latest release.",
+            latency_ms=elapsed,
+        )
+
+    plugin_note = f"plugin v{installed_plugin_ver} matches" if installed_plugin_ver else "no global plugin installed"
+    return CheckResult(
+        name="Version & Plugin Parity",
+        status="PASS",
+        summary=f"v{__version__} up to date ({plugin_note})",
+        detail=str(installed_plugin_json) if installed_plugin_ver else "",
+        latency_ms=elapsed,
+    )
+
+
+def run_doctor(root_dir: Path | str = ".", *, check_updates: bool = False) -> dict[str, Any]:
     """Execute all end-to-end Antigravity readiness checks and return structured report."""
     resolved = Path(root_dir).resolve()
     checks: list[CheckResult] = []
@@ -643,6 +707,7 @@ def run_doctor(root_dir: Path | str = ".") -> dict[str, Any]:
     checks.append(_check_pretooluse_hook(resolved))
     checks.append(_check_rules_and_skills(resolved))
     checks.append(_check_native_plugin(resolved))
+    checks.append(_check_version_and_updates(check_updates=check_updates))
 
     counts = {
         "pass": sum(1 for c in checks if c.status == "PASS"),
@@ -694,9 +759,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--root", type=Path, default=Path("."), help="Workspace root directory (default: cwd).")
     parser.add_argument("--json", action="store_true", help="Output raw JSON diagnostic report.")
+    parser.add_argument(
+        "--check-updates",
+        action="store_true",
+        help="Query GitHub Releases live for a newer stable version (otherwise uses cached check only).",
+    )
     args = parser.parse_args(argv)
 
-    report = run_doctor(args.root)
+    report = run_doctor(args.root, check_updates=args.check_updates)
     if args.json:
         print(json.dumps(report, indent=2))
     else:

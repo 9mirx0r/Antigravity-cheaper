@@ -234,7 +234,7 @@ pub fn single_lifetime<'a>(x: &'a str) -> &'a str {
         self.assertIn("overwrite", d_uv)
         wrapped = d_uv["overwrite"]["CommandLine"]
         self.assertIn("test_output.log", wrapped)
-        self.assertIn("exit", wrapped)
+        self.assertIn("exit", wrapped.lower())
 
         # Idempotent hook chaining: feeding the wrapped command back into process_command must be allowed
         d_chained = noise_sanitizer.process_command(wrapped, str(self.root_dir))

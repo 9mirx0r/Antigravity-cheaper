@@ -265,9 +265,9 @@ h1 {{
   </div>
   <div class="pills">
     <div class="pill-card"><div class="pill-k">Runtime</div><div class="pill-v sage">100% Python stdlib</div></div>
-    <div class="pill-card"><div class="pill-k">PreToolUse Guard</div><div class="pill-v clay">read_file &amp; run_command</div></div>
+    <div class="pill-card"><div class="pill-k">PreToolUse Guard</div><div class="pill-v clay">O(1) · Segment-Safe</div></div>
     <div class="pill-card"><div class="pill-k">Polyglot AST</div><div class="pill-v sky">Py · JS/TS · Go · Rust · C#</div></div>
-    <div class="pill-card"><div class="pill-k">Telemetry &amp; UI</div><div class="pill-v">Measured vs. Estimated</div></div>
+    <div class="pill-card"><div class="pill-k">Updates &amp; Rollback</div><div class="pill-v">agyc update (SHA-pinned)</div></div>
   </div>
 </div>
 </body></html>"""
@@ -294,11 +294,13 @@ def build_dashboard_preview(browser: Path, logo_svg: str) -> None:
             "cache_hit_rate_pct": 68.0,
             "mcp_tokens_saved": 148200,
             "tokens_saved": 148200,
-            "measured_tokens_saved": 4218640,
-            "total_tokens_saved": 4389340,
-            "overall_reduction_pct": 81.4,
-            "estimated_usd_saved_pro": 5.49,
-            "estimated_usd_saved_flash": 1.32,
+            "measured_tokens_saved": 64200,
+            "sliced_tokens_avoided": 3184000,
+            "estimated_tokens_saved": 3354700,
+            "total_tokens_saved": 3418900,
+            "overall_reduction_pct": 78.6,
+            "estimated_usd_saved_pro": 4.27,
+            "estimated_usd_saved_flash": 1.03,
             "last_activity_ago": "2m ago",
             "real_conversation_events": 1482,
             "guard": {
@@ -310,7 +312,9 @@ def build_dashboard_preview(browser: Path, logo_svg: str) -> None:
                 "reads_checked": 1070,
                 "bounded_reads": 684,
                 "large_reads_guarded": 14,
-                "measured_tokens_saved": 4218640,
+                "large_reads_rewritten": 18,
+                "measured_tokens_saved": 64200,
+                "estimated_sliced_tokens_avoided": 3184000,
                 "estimated_hook_tokens_saved": 22500,
                 "last_event_utc": now,
                 "last_project": "core-engine",
@@ -518,7 +522,7 @@ body {{
       <div class="col-head" style="color:#e58d6e;">2A · 24/7 PreToolUse Guard (agy-sanitize)</div>
       <div class="node clay">
         <div class="node-title"><span>read_file Guard (&gt;250 lines)</span><span class="tag clay">deny or rewrite</span></div>
-        <div class="node-desc">Measures exact skipped tokens on bounded slices; blocks or auto-bounds full-file dumps while exempting real agent config roots.</div>
+        <div class="node-desc">Deduplicates bounded-slice estimates (1×/file/conv); blocks or auto-bounds full-file dumps while exempting real agent config roots.</div>
       </div>
       <div class="node">
         <div class="node-title"><span>Quote-Aware Shell Guard</span><span class="tag sage">exit-code safe</span></div>
@@ -557,12 +561,12 @@ body {{
   <div class="col">
     <div class="col-head">3 · Honest Telemetry &amp; UI</div>
     <div class="node sage">
-      <div class="node-title"><span>Locked JSONL Journal</span><span class="tag sage">atomic lock</span></div>
-      <div class="node-desc">Append-only <span class="mono">mcp_savings_events.jsonl</span> guarded by file locks; separates real <strong>Measured</strong> read savings from <strong>Estimated</strong> counterfactuals.</div>
+      <div class="node-title"><span>Locked O(1) Journal</span><span class="tag sage">auto-compact</span></div>
+      <div class="node-desc">Append-only <span class="mono">mcp_savings_events.jsonl</span> flushed after decision; compacts at 2 MB and deduplicates sliced counterfactuals.</div>
     </div>
     <div class="node sky">
-      <div class="node-title"><span>Token Guard MCP App</span><span class="tag sky">offline UI</span></div>
-      <div class="node-desc">Embedded HTML panel inside Antigravity with offline Atkinson Hyperlegible Next and app-only <span class="mono">reset_token_dashboard</span>.</div>
+      <div class="node-title"><span>Token Guard MCP App</span><span class="tag sky">nonce-guarded</span></div>
+      <div class="node-desc">Offline HTML panel with embedded Atkinson Hyperlegible Next, session-nonce reset &amp; opt-in update guard, and safe Windows fallback.</div>
     </div>
     <div class="node">
       <div class="node-title"><span>Doctor &amp; TUI Pro</span><span class="mono" style="color:var(--text-muted)">agyc doctor / ui</span></div>

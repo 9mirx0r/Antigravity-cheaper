@@ -3,24 +3,27 @@
 Implements the SEP-1865 / `io.modelcontextprotocol/ui` JSON-RPC 2.0 `postMessage` bridge
 with zero external network/CDN dependencies (strict default-deny CSP compliant).
 
-Visual design (v1.5.0):
+Visual & security design (v1.6.0):
 - Typography: Embeds open-source **Atkinson Hyperlegible Next** (SIL OFL 1.1, Latin
-  variable WOFF2) via offline `data:font/woff2;base64,...` `@font-face` — allowed under
-  Antigravity's default-deny CSP with zero external requests.
+  variable WOFF2) via offline `data:font/woff2;base64,...` `@font-face`.
 - Aesthetic: Warm matte charcoal canvas (`#1A1A18`), stone elevated surfaces (`#222220`),
   warm alabaster ink (`#F0EFEA`), terracotta accent (`#D97757`), calm sage emerald
   (`#52C18B`), hairline dividers, and automatic warm-parchment light mode support.
-- Honest telemetry: Separates **Measured** savings (bounded file reads) from
-  **Estimated** savings (MCP maps & shell guards), prioritizes Context Reduction %,
-  checks `event.source === window.parent`, and uses app-only `reset_token_dashboard`.
+- Honest telemetry: Separates **Direct Measured** hook interventions (auto-rewrites) from
+  **Counterfactual Estimates** (deduplicated sliced reads + MCP maps + shell guards).
+- Security: Session `ui_nonce` injected per-server instance for `reset_token_dashboard`
+  so the model cannot wipe user counters; `event.source === window.parent` check; Option A
+  update banner with release link + safe "Copy `agyc update`" button.
 """
 
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 
 from . import __version__
+from .agy_pricing import PRICING_VERIFIED_DATE
 
 DASHBOARD_RESOURCE_URI = "ui://antigravity-cheaper/dashboard.html"
 DASHBOARD_MIME_TYPE = "text/html;profile=mcp-app"
@@ -120,10 +123,7 @@ __EMBEDDED_FONT_CSS__
     line-height: 1.52;
     font-size: 14px;
   }
-  .shell {
-    max-width: 880px;
-    margin: 0 auto;
-  }
+  .shell { max-width: 880px; margin: 0 auto; }
   .header {
     display: flex;
     flex-wrap: wrap;
@@ -134,16 +134,8 @@ __EMBEDDED_FONT_CSS__
     border-bottom: 1px solid var(--border-subtle);
     margin-bottom: 18px;
   }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .brand-mark {
-    width: 32px;
-    height: 32px;
-    flex-shrink: 0;
-  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-mark { width: 32px; height: 32px; flex-shrink: 0; }
   .brand-title {
     font-size: 18px;
     font-weight: 600;
@@ -166,16 +158,8 @@ __EMBEDDED_FONT_CSS__
     align-items: center;
     gap: 6px;
   }
-  .pill.ok {
-    color: var(--accent-sage);
-    border-color: var(--accent-sage-border);
-    background: var(--accent-sage-soft);
-  }
-  .pill.clay {
-    color: var(--accent-clay);
-    border-color: var(--accent-clay-border);
-    background: var(--accent-clay-soft);
-  }
+  .pill.ok { color: var(--accent-sage); border-color: var(--accent-sage-border); background: var(--accent-sage-soft); }
+  .pill.clay { color: var(--accent-clay); border-color: var(--accent-clay-border); background: var(--accent-clay-soft); }
   .actions { display: flex; gap: 8px; }
   button {
     font-family: var(--font-ui);
@@ -189,25 +173,29 @@ __EMBEDDED_FONT_CSS__
     cursor: pointer;
     transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
   }
-  button:hover {
-    border-color: var(--border-strong);
-    background: var(--bg-hover);
-  }
-  button.primary {
-    border-color: var(--accent-clay-border);
-    background: var(--accent-clay-soft);
-    color: var(--text-primary);
-  }
-  button.primary:hover {
-    border-color: var(--accent-clay);
-    background: rgba(217, 119, 87, 0.22);
-  }
-  button.danger-arm {
-    border-color: var(--accent-danger);
-    color: var(--accent-danger);
-    background: var(--accent-danger-soft);
-  }
+  button:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+  button.primary { border-color: var(--accent-clay-border); background: var(--accent-clay-soft); color: var(--text-primary); }
+  button.primary:hover { border-color: var(--accent-clay); background: rgba(217, 119, 87, 0.22); }
+  button.danger-arm { border-color: var(--accent-danger); color: var(--accent-danger); background: var(--accent-danger-soft); }
   button:disabled { opacity: 0.45; cursor: default; }
+
+  .update-banner {
+    display: none;
+    background: var(--accent-clay-soft);
+    border: 1px solid var(--accent-clay-border);
+    border-radius: var(--radius-lg);
+    padding: 13px 16px;
+    margin-bottom: 16px;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .update-banner.visible { display: flex; }
+  .update-copy { flex: 1; min-width: 220px; }
+  .update-title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
+  .update-notes { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+  .update-btns { display: flex; gap: 8px; align-items: center; }
 
   .status-banner {
     background: var(--bg-surface);
@@ -216,20 +204,8 @@ __EMBEDDED_FONT_CSS__
     padding: 15px 18px;
     margin-bottom: 16px;
   }
-  .status-top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 14px;
-  }
-  .status-lead {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 7px;
-  }
+  .status-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+  .status-lead { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
   .dot {
     display: inline-block;
     width: 8px;
@@ -239,19 +215,9 @@ __EMBEDDED_FONT_CSS__
     box-shadow: 0 0 0 3px var(--accent-sage-soft);
     flex-shrink: 0;
   }
-  .status-explain {
-    color: var(--text-secondary);
-    font-size: 13px;
-    margin-top: 5px;
-    line-height: 1.5;
-  }
+  .status-explain { color: var(--text-secondary); font-size: 13px; margin-top: 5px; line-height: 1.5; }
 
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 16px;
-  }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
   .card {
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
@@ -261,11 +227,7 @@ __EMBEDDED_FONT_CSS__
     flex-direction: column;
     justify-content: space-between;
   }
-  .card-label {
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--text-secondary);
-  }
+  .card-label { font-size: 12.5px; font-weight: 500; color: var(--text-secondary); }
   .card-value {
     font-family: var(--font-ui);
     font-variant-numeric: tabular-nums;
@@ -275,27 +237,9 @@ __EMBEDDED_FONT_CSS__
     line-height: 1.18;
     margin-top: 8px;
   }
-  .meter {
-    width: 100%;
-    height: 4px;
-    border-radius: 999px;
-    background: var(--track-bg);
-    margin-top: 10px;
-    overflow: hidden;
-  }
-  .meter-fill {
-    height: 100%;
-    width: 0%;
-    border-radius: 999px;
-    background: linear-gradient(90deg, var(--accent-clay), #e58d6e);
-    transition: width 0.35s ease;
-  }
-  .card-sub {
-    font-size: 12.5px;
-    color: var(--text-secondary);
-    margin-top: 7px;
-    font-variant-numeric: tabular-nums;
-  }
+  .meter { width: 100%; height: 4px; border-radius: 999px; background: var(--track-bg); margin-top: 10px; overflow: hidden; }
+  .meter-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, var(--accent-clay), #e58d6e); transition: width 0.35s ease; }
+  .card-sub { font-size: 12.5px; color: var(--text-secondary); margin-top: 7px; font-variant-numeric: tabular-nums; }
 
   .section {
     background: var(--bg-surface);
@@ -314,21 +258,10 @@ __EMBEDDED_FONT_CSS__
     border-bottom: 1px solid var(--border-subtle);
     margin-bottom: 2px;
   }
-  .section-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--text-primary);
-    letter-spacing: -0.01em;
-  }
-  .section-hint {
-    font-size: 12px;
-    color: var(--text-muted);
-  }
+  .section-title { font-size: 14px; font-weight: 600; color: var(--text-primary); letter-spacing: -0.01em; }
+  .section-hint { font-size: 12px; color: var(--text-muted); }
 
-  .layer-list {
-    display: flex;
-    flex-direction: column;
-  }
+  .layer-list { display: flex; flex-direction: column; }
   .layer-row {
     display: grid;
     grid-template-columns: minmax(0, 1.45fr) auto minmax(110px, auto);
@@ -337,50 +270,16 @@ __EMBEDDED_FONT_CSS__
     padding: 13px 0;
     border-bottom: 1px solid var(--border-subtle);
   }
-  .layer-row:last-child {
-    border-bottom: none;
-    padding-bottom: 2px;
-  }
-  .layer-name {
-    font-size: 13.5px;
-    font-weight: 600;
-    color: var(--text-primary);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 7px;
-  }
-  .layer-desc {
-    font-size: 12.5px;
-    color: var(--text-secondary);
-    margin-top: 3px;
-    line-height: 1.45;
-  }
-  .layer-act {
-    font-size: 12.5px;
-    color: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .layer-impact {
-    font-size: 13.5px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    text-align: right;
-    white-space: nowrap;
-  }
+  .layer-row:last-child { border-bottom: none; padding-bottom: 2px; }
+  .layer-name { font-size: 13.5px; font-weight: 600; color: var(--text-primary); display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .layer-desc { font-size: 12.5px; color: var(--text-secondary); margin-top: 3px; line-height: 1.45; }
+  .layer-act { font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .layer-impact { font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    font-size: 11px;
-    font-weight: 500;
-    padding: 1px 7px;
-    border-radius: 6px;
-    line-height: 1.45;
-  }
+  .tag { display: inline-flex; align-items: center; font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 6px; line-height: 1.45; }
   .tag.measured { color: var(--accent-sage); background: var(--accent-sage-soft); }
   .tag.estimated { color: var(--accent-sky); background: var(--accent-sky-soft); }
+  .tag.clay { color: var(--accent-clay); background: var(--accent-clay-soft); }
 
   .sage { color: var(--accent-sage); }
   .clay { color: var(--accent-clay); }
@@ -403,11 +302,7 @@ __EMBEDDED_FONT_CSS__
     align-items: center;
     gap: 6px;
   }
-  .chip-count {
-    color: var(--text-secondary);
-    font-weight: 400;
-    font-size: 12px;
-  }
+  .chip-count { color: var(--text-secondary); font-weight: 400; font-size: 12px; }
 
   details {
     background: var(--bg-surface);
@@ -427,37 +322,15 @@ __EMBEDDED_FONT_CSS__
     gap: 8px;
   }
   summary::-webkit-details-marker { display: none; }
-  summary::before {
-    content: "›";
-    display: inline-block;
-    font-size: 16px;
-    line-height: 1;
-    color: var(--text-muted);
-    transition: transform 0.16s ease;
-  }
+  summary::before { content: "›"; display: inline-block; font-size: 16px; line-height: 1; color: var(--text-muted); transition: transform 0.16s ease; }
   details[open] summary::before { transform: rotate(90deg); }
   summary:hover { color: var(--text-primary); }
-  .details-body {
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border-subtle);
-    font-size: 12.5px;
-    color: var(--text-secondary);
-  }
+  .details-body { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-subtle); font-size: 12.5px; color: var(--text-secondary); }
   .tools-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
-  .tools-table th, .tools-table td {
-    text-align: left;
-    padding: 8px 4px;
-    border-bottom: 1px solid var(--border-subtle);
-  }
+  .tools-table th, .tools-table td { text-align: left; padding: 8px 4px; border-bottom: 1px solid var(--border-subtle); }
   .tools-table tbody tr:last-child td { border-bottom: none; }
   .tools-table th { color: var(--text-muted); font-weight: 500; font-size: 11.5px; }
-  .footnote {
-    margin-top: 12px;
-    font-size: 12px;
-    color: var(--text-muted);
-    line-height: 1.5;
-  }
+  .footnote { margin-top: 12px; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
 
   @media (max-width: 680px) {
     body { padding: 15px 15px 24px; }
@@ -465,10 +338,7 @@ __EMBEDDED_FONT_CSS__
     .grid .card:last-child { grid-column: 1 / -1; }
     .card { padding: 14px 15px; }
     .card-value { font-size: 25px; }
-    .layer-row {
-      grid-template-columns: 1fr auto;
-      gap: 6px 10px;
-    }
+    .layer-row { grid-template-columns: 1fr auto; gap: 6px 10px; }
     .layer-main { grid-column: 1 / -1; }
     .layer-act { grid-column: 1; white-space: normal; font-size: 12px; }
     .layer-impact { grid-column: 2; }
@@ -513,30 +383,41 @@ __EMBEDDED_FONT_CSS__
     </div>
   </div>
 
+  <div id="update-banner" class="update-banner" role="status">
+    <div class="update-copy">
+      <div id="update-title" class="update-title">Update available</div>
+      <div id="update-notes" class="update-notes">Run `agyc update` in your terminal, then reload Antigravity.</div>
+    </div>
+    <div class="update-btns">
+      <button id="btn-apply-update" class="primary" type="button" style="display:none;">Update Now</button>
+      <button id="btn-copy-update" class="primary" type="button">Copy `agyc update`</button>
+    </div>
+  </div>
+
   <div class="status-banner">
     <div class="status-top">
       <div class="status-lead"><span class="dot"></span><strong id="hb-status">Automatic Protection Active</strong> <span id="hb-detail" class="muted">· Loading live activity...</span></div>
       <div id="hb-projects-count" class="muted num">0 projects</div>
     </div>
     <div class="status-explain">
-      Runs automatically across your workspaces — trims file reads to exact line slices, keeps terminal logs short, and maps architecture without full-file dumps.
+      Runs locally across your workspaces — guards blind full-file dumps, tails noisy test logs, and serves cached symbol maps.
     </div>
   </div>
 
   <div class="grid">
     <div class="card">
-      <div class="card-label">Tokens Saved (Measured)</div>
-      <div id="kpi-measured" class="card-value sage">0</div>
-      <div id="kpi-measured-sub" class="card-sub">Real skipped bytes from sliced reads</div>
+      <div class="card-label">Tokens Avoided (Est.)</div>
+      <div id="kpi-total" class="card-value sage">0</div>
+      <div id="kpi-total-sub" class="card-sub">Deduplicated counterfactual estimate</div>
     </div>
     <div class="card">
-      <div class="card-label">Context Reduction</div>
+      <div class="card-label">Context Reduction (Est.)</div>
       <div id="kpi-reduction" class="card-value clay">0.0%</div>
       <div class="meter" aria-hidden="true"><div id="kpi-meter" class="meter-fill"></div></div>
-      <div id="kpi-usd-ref" class="card-sub">Extends Neon quota · BYOK ref: $0.00</div>
+      <div id="kpi-quota-sub" class="card-sub">Extends Gemini 4 Neon / Carbon quota</div>
     </div>
     <div class="card">
-      <div class="card-label">Actions Protected (24/7)</div>
+      <div class="card-label">Actions Guarded</div>
       <div id="kpi-actions" class="card-value">0</div>
       <div id="kpi-actions-sub" class="card-sub">0 reads · 0 commands · 0 maps</div>
     </div>
@@ -544,14 +425,14 @@ __EMBEDDED_FONT_CSS__
 
   <div class="section">
     <div class="section-head">
-      <div class="section-title">How Token Guard Saves Your Quota</div>
-      <div class="section-hint">Measured savings separated from counterfactual estimates</div>
+      <div class="section-title">How Token Guard Reduces Context</div>
+      <div class="section-hint">Direct hook interventions separated from counterfactual estimates</div>
     </div>
     <div class="layer-list">
       <div class="layer-row">
         <div class="layer-main">
-          <div class="layer-name">Smart Partial File Reads <span class="tag measured">Measured</span></div>
-          <div class="layer-desc">Reads only required line slices instead of whole files and stops blind dumps (&gt;250 lines).</div>
+          <div class="layer-name">Partial File Reads &amp; Rewrite Guard <span id="tag-reads" class="tag estimated">Counterfactual · Deduped</span></div>
+          <div class="layer-desc">Bounds large code reads (&gt;250 lines); deduplicated at most 1× per file per conversation.</div>
         </div>
         <div id="row-reads-act" class="layer-act">0 sliced · 0 blocked</div>
         <div id="row-reads-tok" class="layer-impact sage">0 tok</div>
@@ -559,7 +440,7 @@ __EMBEDDED_FONT_CSS__
       <div class="layer-row">
         <div class="layer-main">
           <div class="layer-name">Clean Commands &amp; Test Logs <span class="tag estimated">Estimated</span></div>
-          <div class="layer-desc">Blocks raw file dumps and trims noisy test output while saving full logs to disk.</div>
+          <div class="layer-desc">Blocks raw file dumps and tails verbose test runners while saving full logs to disk.</div>
         </div>
         <div id="row-cmds-act" class="layer-act">0 checked · 0 cleaned</div>
         <div id="row-cmds-tok" class="layer-impact sky">0 tok</div>
@@ -577,18 +458,19 @@ __EMBEDDED_FONT_CSS__
 
   <div class="section">
     <div class="section-head">
-      <div class="section-title">Projects Protected Automatically</div>
-      <div id="conv-badge" class="section-hint">Waiting for Antigravity session events</div>
+      <div class="section-title">Workspaces Observed</div>
+      <div id="conv-badge" class="section-hint">Armed locally across workspaces</div>
     </div>
     <div id="projects-chips" class="chips">
-      <span class="muted">No project activity yet — open any project and Token Guard will appear here automatically.</span>
+      <span class="muted">No workspace activity yet — open any project and Token Guard will appear here automatically.</span>
     </div>
   </div>
 
   <details>
-    <summary>Technical Details (Workspace Index, MCP Tools &amp; API Reference Rates)</summary>
+    <summary>Technical Details (Workspace Index, MCP Tools &amp; Methodology)</summary>
     <div class="details-body">
       <div id="workspace-summary" class="mono">Loading workspace details...</div>
+      <div id="byok-ref" class="mono" style="margin-top:6px;"></div>
       <table class="tools-table">
         <thead><tr><th>MCP Tool</th><th style="text-align:right;">Calls</th></tr></thead>
         <tbody id="tools-body">
@@ -596,7 +478,7 @@ __EMBEDDED_FONT_CSS__
         </tbody>
       </table>
       <div class="footnote">
-        Token Guard directly extends Antigravity subscription quota for Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, and Orchestrator by cutting wasted input tokens. Optional BYOK dollar estimates use Gemini Developer API paid-tier reference rates ($1.25/1M flagship input, $0.30/1M fast input; ai.google.dev/gemini-api/docs/pricing). Typography: Atkinson Hyperlegible Next (SIL OFL 1.1).
+        Antigravity's Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, and Orchestrator run on subscription quota / AI credits with no published per-token API tariff. Bounded-read savings are deduplicated counterfactuals (capped at 1× file size per conversation); direct auto-rewrites in rewrite mode are counted separately as measured interventions. Optional BYOK API reference rates verified __PRICING_DATE__ (ai.google.dev/gemini-api/docs/pricing). Typography: Atkinson Hyperlegible Next (SIL OFL 1.1).
       </div>
     </div>
   </details>
@@ -604,11 +486,23 @@ __EMBEDDED_FONT_CSS__
 
 <script>
 (function() {
+  const UI_NONCE = __UI_NONCE_JSON__;
   let nextId = 1;
   const pending = new Map();
   let lastRootDir = null;
   let resetArmed = false;
   let resetTimer = null;
+
+  function resolveParentOrigin() {
+    try {
+      if (document.referrer) {
+        const u = new URL(document.referrer);
+        if (u.origin && u.origin !== "null") return u.origin;
+      }
+    } catch (_e) {}
+    return "*";
+  }
+  const PARENT_ORIGIN = resolveParentOrigin();
 
   function applyHostTheme(ctx) {
     if (!ctx) return;
@@ -619,7 +513,7 @@ __EMBEDDED_FONT_CSS__
 
   function postRpc(msg) {
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage(msg, "*");
+      window.parent.postMessage(msg, PARENT_ORIGIN);
     }
   }
 
@@ -645,6 +539,38 @@ __EMBEDDED_FONT_CSS__
     return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
+  let latestTargetVersion = null;
+  let updatePollTimer = null;
+
+  function renderUpdateBanner(upd) {
+    const banner = document.getElementById("update-banner");
+    const applyBtn = document.getElementById("btn-apply-update");
+    const copyBtn = document.getElementById("btn-copy-update");
+    if (!upd || !upd.update_available || !upd.latest_version) {
+      banner.classList.remove("visible");
+      return;
+    }
+    latestTargetVersion = String(upd.latest_version);
+    banner.classList.add("visible");
+    document.getElementById("update-title").textContent =
+      "Update available: v" + upd.latest_version + " (installed v" + (upd.current_version || "__VERSION__") + ")";
+
+    const canDirectApply = Boolean(upd.allow_dashboard_button) && upd.platform !== "win32";
+    applyBtn.style.display = canDirectApply ? "inline-block" : "none";
+    copyBtn.className = canDirectApply ? "" : "primary";
+
+    let actionHint = "Run `agyc update` in your terminal, then reload Antigravity.";
+    if (upd.platform === "win32") {
+      actionHint = "Close Antigravity Desktop and run `agyc update` in your terminal (Windows locks running .exe files).";
+    } else if (!upd.allow_dashboard_button) {
+      actionHint = "Run `agyc update` in your terminal (or opt in once with `agyc update --enable-button`).";
+    } else {
+      actionHint = "Click Update Now to apply pinned-SHA upgrade, then reload Antigravity.";
+    }
+    document.getElementById("update-notes").textContent =
+      upd.notes_summary ? (upd.notes_summary + " — " + actionHint) : actionHint;
+  }
+
   function renderData(sc) {
     if (!sc) return;
     const mcp = sc.mcp_savings || {};
@@ -653,10 +579,13 @@ __EMBEDDED_FONT_CSS__
     const src = sc.source_code || {};
     const mem = sc.memory || {};
 
-    const measuredSaved = Number(mcp.measured_tokens_saved ?? guard.measured_tokens_saved ?? 0);
+    renderUpdateBanner(sc.update_info);
+
+    const measuredDirect = Number(mcp.measured_tokens_saved ?? guard.measured_tokens_saved ?? 0);
+    const slicedAvoided = Number(mcp.sliced_tokens_avoided ?? guard.estimated_sliced_tokens_avoided ?? 0);
     const estHookSaved = Number(guard.estimated_hook_tokens_saved ?? 0);
     const mcpSaved = Number(mcp.mcp_tokens_saved ?? mcp.tokens_saved ?? 0);
-    const totalSaved = Number(mcp.total_tokens_saved ?? (measuredSaved + estHookSaved + mcpSaved));
+    const totalSaved = Number(mcp.total_tokens_saved ?? (measuredDirect + slicedAvoided + estHookSaved + mcpSaved));
     const overallPct = Math.max(0, Math.min(100, Number(mcp.overall_reduction_pct ?? mcp.reduction_pct ?? 0)));
 
     const cmdsChecked = Number(guard.commands_checked || 0);
@@ -665,20 +594,21 @@ __EMBEDDED_FONT_CSS__
     const readsChecked = Number(guard.reads_checked || 0);
     const boundedReads = Number(guard.bounded_reads || 0);
     const readsGuarded = Number(guard.large_reads_guarded || 0);
+    const readsRewritten = Number(guard.large_reads_rewritten || 0);
     const mcpCalls = Number(mcp.calls_total || 0);
     const totalActions = Number(guard.events_total || 0) + mcpCalls;
-    const realConvEvents = Number(mcp.real_conversation_events ?? guard.real_conversation_events ?? 0);
+    const clientConvEvents = Number(mcp.real_conversation_events ?? guard.real_conversation_events ?? 0);
 
     const isActive = totalActions > 0;
     const pill = document.getElementById("status-pill");
-    pill.textContent = realConvEvents > 0 ? "Active in Antigravity" : (isActive ? "Protecting 24/7" : "Ready");
+    pill.textContent = clientConvEvents > 0 ? "Active (Client Sessions)" : (isActive ? "Active (Local)" : "Ready");
     pill.className = "pill " + (isActive ? "ok" : "clay");
 
     const lastAgo = mcp.last_activity_ago || "never";
     const lastProj = guard.last_project ? " in " + guard.last_project : "";
     document.getElementById("hb-status").textContent = isActive
       ? "Automatic Protection Active"
-      : "Ready & Watching All Projects";
+      : "Ready & Watching Workspaces";
     document.getElementById("hb-detail").textContent = isActive
       ? ("· Last activity " + lastAgo + lastProj)
       : "· Counters update live on your next file read or command";
@@ -688,23 +618,35 @@ __EMBEDDED_FONT_CSS__
     document.getElementById("hb-projects-count").textContent =
       projEntries.length + " project" + (projEntries.length === 1 ? "" : "s");
 
-    document.getElementById("kpi-measured").textContent = fmtNum(measuredSaved > 0 ? measuredSaved : totalSaved);
-    document.getElementById("kpi-measured-sub").textContent = measuredSaved > 0
-      ? ("+" + fmtNum(mcpSaved + estHookSaved) + " est. via maps & shell")
-      : (totalSaved > 0 ? "Estimated via maps & shell guards" : "Counts live on your next sliced read");
+    document.getElementById("kpi-total").textContent = fmtNum(totalSaved);
+    document.getElementById("kpi-total-sub").textContent = measuredDirect > 0
+      ? (fmtNum(measuredDirect) + " direct measured · " + fmtNum(slicedAvoided + mcpSaved + estHookSaved) + " est.")
+      : (totalSaved > 0 ? (fmtNum(slicedAvoided) + " sliced (deduped) · " + fmtNum(mcpSaved + estHookSaved) + " maps/shell") : "Updates on your next file read or command");
 
     document.getElementById("kpi-reduction").textContent = overallPct.toFixed(1) + "%";
     document.getElementById("kpi-meter").style.width = overallPct.toFixed(1) + "%";
-    document.getElementById("kpi-usd-ref").textContent =
-      "Extends Neon quota · BYOK ~$" + Number(mcp.estimated_usd_saved_pro || 0).toFixed(2);
+    document.getElementById("kpi-quota-sub").textContent = "Extends Gemini 4 Neon / Carbon quota";
 
     document.getElementById("kpi-actions").textContent = fmtNum(totalActions);
     document.getElementById("kpi-actions-sub").textContent =
       fmtNum(readsChecked) + " reads · " + fmtNum(cmdsChecked) + " commands · " + fmtNum(mcpCalls) + " maps";
 
+    const readTag = document.getElementById("tag-reads");
+    if (measuredDirect > 0 && slicedAvoided === 0) {
+      readTag.textContent = "Measured (Rewrite)";
+      readTag.className = "tag measured";
+    } else if (measuredDirect > 0) {
+      readTag.textContent = "Measured + Counterfactual";
+      readTag.className = "tag clay";
+    } else {
+      readTag.textContent = "Counterfactual · Deduped";
+      readTag.className = "tag estimated";
+    }
+
+    const rwSuffix = readsRewritten > 0 ? (" · " + fmtNum(readsRewritten) + " auto-bounded") : "";
     document.getElementById("row-reads-act").textContent =
-      fmtNum(boundedReads) + " sliced · " + fmtNum(readsGuarded) + " blocked (" + fmtNum(readsChecked) + " total)";
-    document.getElementById("row-reads-tok").textContent = fmtNum(measuredSaved) + " tok";
+      fmtNum(boundedReads) + " sliced · " + fmtNum(readsGuarded) + " blocked" + rwSuffix + " (" + fmtNum(readsChecked) + " total)";
+    document.getElementById("row-reads-tok").textContent = fmtNum(measuredDirect + slicedAvoided) + " tok";
 
     document.getElementById("row-cmds-act").textContent =
       fmtNum(cmdsChecked) + " checked · " + fmtNum(cmdsSan + dumpsBlk) + " cleaned";
@@ -714,13 +656,13 @@ __EMBEDDED_FONT_CSS__
       fmtNum(mcpCalls) + " lookups (" + (mcp.cache_hit_rate_pct || 0).toFixed(0) + "% graph cache)";
     document.getElementById("row-mcp-tok").textContent = fmtNum(mcpSaved) + " tok";
 
-    document.getElementById("conv-badge").textContent = realConvEvents > 0
-      ? (fmtNum(realConvEvents) + " verified hook events in Antigravity sessions")
-      : "Armed globally across all workspaces";
+    document.getElementById("conv-badge").textContent = clientConvEvents > 0
+      ? (fmtNum(clientConvEvents) + " hook events received from client sessions")
+      : "Armed locally across workspaces";
 
     const chips = document.getElementById("projects-chips");
     if (projEntries.length === 0) {
-      chips.innerHTML = '<span class="muted">No project activity yet — open any project and Token Guard will appear here automatically.</span>';
+      chips.innerHTML = '<span class="muted">No workspace activity yet — open any project and Token Guard will appear here automatically.</span>';
     } else {
       chips.innerHTML = projEntries.slice(0, 12).map(([name, cnt]) =>
         '<span class="chip">' + esc(name) + '<span class="chip-count">' + fmtNum(cnt) + '</span></span>'
@@ -742,6 +684,9 @@ __EMBEDDED_FONT_CSS__
     document.getElementById("workspace-summary").textContent =
       "Workspace: " + (sc.root || ".") + " | Indexed Modules: " + fmtNum(src.total_files) +
       " | Static Prefix: " + fmtNum(pTok) + " tok | Memories: " + fmtNum(mem.count);
+    document.getElementById("byok-ref").textContent =
+      "Optional BYOK API Ref (verified __PRICING_DATE__): $" + Number(mcp.estimated_usd_saved_pro || 0).toFixed(2) +
+      " (2.5 Pro tier) · $" + Number(mcp.estimated_usd_saved_flash || 0).toFixed(2) + " (2.5 Flash tier)";
 
     notifySize();
   }
@@ -752,7 +697,6 @@ __EMBEDDED_FONT_CSS__
   }
 
   window.addEventListener("message", (event) => {
-    // Only trust JSON-RPC bridge messages coming from the parent Antigravity host frame
     if (window.parent && window.parent !== window && event.source !== window.parent) return;
     const msg = event.data;
     if (!msg || msg.jsonrpc !== "2.0") return;
@@ -777,6 +721,70 @@ __EMBEDDED_FONT_CSS__
     }
   });
 
+  document.getElementById("btn-apply-update").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-apply-update");
+    const notes = document.getElementById("update-notes");
+    if (!latestTargetVersion) return;
+    btn.disabled = true;
+    btn.textContent = "Updating...";
+    try {
+      const res = await sendRequest("tools/call", {
+        name: "apply_update",
+        arguments: { target_version: latestTargetVersion, ui_nonce: UI_NONCE },
+      });
+      const job = (res && res.structuredContent && res.structuredContent.update_job) || {};
+      notes.textContent = job.message || "Update request submitted.";
+      if (job.ok && job.state === "running") {
+        clearInterval(updatePollTimer);
+        updatePollTimer = setInterval(async () => {
+          try {
+            const st = await sendRequest("tools/call", { name: "get_update_status", arguments: {} });
+            const j = (st && st.structuredContent && st.structuredContent.update_job) || {};
+            if (j.state === "completed") {
+              clearInterval(updatePollTimer);
+              btn.textContent = "Updated! Reload AGY";
+              notes.textContent = j.message || ("Updated to v" + latestTargetVersion + ". Reload Antigravity.");
+            } else if (j.state === "failed") {
+              clearInterval(updatePollTimer);
+              btn.disabled = false;
+              btn.textContent = "Retry Update";
+              notes.textContent = j.message || "Update failed (rolled back).";
+            }
+          } catch (_e) {
+            clearInterval(updatePollTimer);
+          }
+        }, 2500);
+      } else {
+        btn.disabled = false;
+        btn.textContent = "Update Now";
+      }
+    } catch (_e) {
+      btn.disabled = false;
+      btn.textContent = "Update Now";
+    }
+  });
+
+  document.getElementById("btn-copy-update").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-copy-update");
+    const cmd = "agyc update";
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(cmd);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = cmd;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      btn.textContent = "Copied: agyc update";
+      setTimeout(() => { btn.textContent = "Copy `agyc update`"; }, 2500);
+    } catch (_e) {
+      btn.textContent = "Run: agyc update";
+    }
+  });
+
   document.getElementById("btn-refresh").addEventListener("click", async () => {
     const btn = document.getElementById("btn-refresh");
     btn.disabled = true;
@@ -785,7 +793,6 @@ __EMBEDDED_FONT_CSS__
       const res = await sendRequest("tools/call", { name: "open_token_dashboard", arguments: args });
       if (res && res.structuredContent) renderData(res.structuredContent);
     } catch (_e) {
-      // Host may restrict serverTools on some surfaces
     } finally {
       btn.disabled = false;
     }
@@ -811,11 +818,11 @@ __EMBEDDED_FONT_CSS__
     btn.textContent = "Resetting...";
     btn.disabled = true;
     try {
-      const args = lastRootDir ? { root_dir: lastRootDir } : {};
+      const args = { ui_nonce: UI_NONCE };
+      if (lastRootDir) args.root_dir = lastRootDir;
       const res = await sendRequest("tools/call", { name: "reset_token_dashboard", arguments: args });
       if (res && res.structuredContent) renderData(res.structuredContent);
     } catch (_e) {
-      // Host may restrict serverTools on some surfaces
     } finally {
       btn.textContent = "Reset Stats";
       btn.disabled = false;
@@ -833,7 +840,6 @@ __EMBEDDED_FONT_CSS__
       postRpc({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
       notifySize();
     } catch (_e) {
-      // Standalone browser preview fallback
     }
   })();
 })();
@@ -842,6 +848,15 @@ __EMBEDDED_FONT_CSS__
 </html>
 """
 
-DASHBOARD_HTML = (
-    _DASHBOARD_TEMPLATE.replace("__EMBEDDED_FONT_CSS__", _EMBEDDED_FONT_CSS).replace("__VERSION__", __version__)
-)
+
+def render_dashboard_html(ui_nonce: str = "") -> str:
+    """Render the self-contained dashboard HTML with the server's per-session UI nonce."""
+    return (
+        _DASHBOARD_TEMPLATE.replace("__EMBEDDED_FONT_CSS__", _EMBEDDED_FONT_CSS)
+        .replace("__VERSION__", __version__)
+        .replace("__PRICING_DATE__", PRICING_VERIFIED_DATE)
+        .replace("__UI_NONCE_JSON__", json.dumps(ui_nonce))
+    )
+
+
+DASHBOARD_HTML = render_dashboard_html("")

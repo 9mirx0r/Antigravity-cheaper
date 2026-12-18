@@ -17,6 +17,7 @@ import importlib.metadata
 import io
 import json
 import os
+import secrets
 import sys
 import tempfile
 import urllib.parse
@@ -30,21 +31,31 @@ try:
     from . import agy_stats, agy_telemetry
     from .agy_ast import generate_skeleton
     from .agy_pack import pack_file
-    from .agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph, estimate_tokens
-    from .mcp_app_dashboard import DASHBOARD_HTML, DASHBOARD_MIME_TYPE, DASHBOARD_RESOURCE_URI
+    from .agy_pricing import estimate_tokens, estimate_tokens_from_bytes
+    from .agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph
+    from .mcp_app_dashboard import (
+        DASHBOARD_MIME_TYPE,
+        DASHBOARD_RESOURCE_URI,
+        render_dashboard_html,
+    )
 except (ImportError, ValueError):
     if str(SCRIPT_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPT_DIR))
     try:
         SERVER_VERSION = importlib.metadata.version("antigravity-cheaper")
     except Exception:
-        SERVER_VERSION = "1.5.0"
+        SERVER_VERSION = "1.6.0"
     import agy_stats  # type: ignore
     import agy_telemetry  # type: ignore
     from agy_ast import generate_skeleton  # type: ignore
     from agy_pack import pack_file  # type: ignore
-    from agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph, estimate_tokens  # type: ignore
-    from mcp_app_dashboard import DASHBOARD_HTML, DASHBOARD_MIME_TYPE, DASHBOARD_RESOURCE_URI  # type: ignore
+    from agy_pricing import estimate_tokens, estimate_tokens_from_bytes  # type: ignore
+    from agy_repomap import CODE_EXTENSIONS, DEFAULT_IGNORES, GitIgnoreMatcher, RepoMapGraph  # type: ignore
+    from mcp_app_dashboard import (  # type: ignore
+        DASHBOARD_MIME_TYPE,
+        DASHBOARD_RESOURCE_URI,
+        render_dashboard_html,
+    )
 
 SUPPORTED_PROTOCOL_VERSIONS = (
     "2025-11-25",
@@ -85,20 +96,39 @@ def _file_uri_to_path(uri: str) -> Path | None:
     return p.resolve() if p.exists() else None
 
 
-def _resolve_default_workspace_root(explicit_root: str | Path | None = None, session_root: Path | None = None) -> Path:
-    """Resolve workspace root: explicit arg > MCP session root > AGY_WORKSPACE_ROOT > cwd."""
+def _resolve_default_workspace_root(
+    explicit_root: str | Path | None = None,
+    session_root: Path | None = None,
+    *,
+    enforce_session_boundary: bool = False,
+) -> Path:
+    """Resolve workspace root: explicit arg > MCP session root > AGY_WORKSPACE_ROOT > cwd.
+
+    When `enforce_session_boundary=True` and a `session_root` (or `AGY_WORKSPACE_ROOT`) is
+    configured, an explicit `root_dir` outside that workspace boundary raises ValueError.
+    """
+    anchor = session_root.resolve() if session_root is not None else None
+    if anchor is None:
+        env_root = os.environ.get("AGY_WORKSPACE_ROOT") or os.environ.get("WORKSPACE_FOLDER_PATHS")
+        if env_root:
+            first = env_root.split(os.pathsep)[0].strip()
+            if first and Path(first).is_dir():
+                anchor = Path(first).resolve()
+
     if explicit_root:
         p = Path(explicit_root)
-        if not p.is_absolute() and session_root is not None:
-            return (session_root / p).resolve()
-        return p.resolve()
-    if session_root is not None:
-        return session_root.resolve()
-    env_root = os.environ.get("AGY_WORKSPACE_ROOT") or os.environ.get("WORKSPACE_FOLDER_PATHS")
-    if env_root:
-        first = env_root.split(os.pathsep)[0].strip()
-        if first and Path(first).is_dir():
-            return Path(first).resolve()
+        resolved = (anchor / p).resolve() if (not p.is_absolute() and anchor is not None) else p.resolve()
+        if enforce_session_boundary and anchor is not None:
+            try:
+                resolved.relative_to(anchor)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Root directory '{resolved}' is outside the anchored workspace '{anchor}'."
+                ) from exc
+        return resolved
+
+    if anchor is not None:
+        return anchor
     return Path.cwd().resolve()
 
 
@@ -312,7 +342,49 @@ TOOLS_SCHEMA = [
                     "type": "string",
                     "description": "Optional workspace root directory.",
                 },
+                "ui_nonce": {
+                    "type": "string",
+                    "description": "Session nonce injected exclusively into the dashboard HTML view.",
+                },
             },
+        },
+        "_meta": {
+            "ui": {
+                "resourceUri": DASHBOARD_RESOURCE_URI,
+                "visibility": ["app"],
+            },
+        },
+    },
+    {
+        "name": "apply_update",
+        "description": "UI-only safeguarded updater requiring UI session nonce, terminal opt-in, and cached target_version.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target_version": {
+                    "type": "string",
+                    "description": "Exact cached latest stable release version to update to.",
+                },
+                "ui_nonce": {
+                    "type": "string",
+                    "description": "Session nonce injected exclusively into the dashboard HTML view.",
+                },
+            },
+            "required": ["target_version"],
+        },
+        "_meta": {
+            "ui": {
+                "resourceUri": DASHBOARD_RESOURCE_URI,
+                "visibility": ["app"],
+            },
+        },
+    },
+    {
+        "name": "get_update_status",
+        "description": "UI-only read-only status poller for detached dashboard updates.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
         },
         "_meta": {
             "ui": {
@@ -369,16 +441,30 @@ def _clamp_int(value: Any, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, ival))
 
 
+def _cached_update_payload() -> dict[str, Any]:
+    """Return cached release update status without performing blocking network I/O."""
+    try:
+        from . import agy_update
+
+        return agy_update.get_cached_update_status()
+    except Exception:
+        return {"update_available": False, "current_version": SERVER_VERSION}
+
+
 def _execute_tool_core(
     name: str,
     arguments: dict[str, Any],
     session_root: Path | None = None,
+    expected_ui_nonce: str | None = None,
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Execute tool and return (plain_text_output, optional_structured_content, is_error)."""
     args = _validate_tool_arguments(name, arguments)
+    enforce_boundary = session_root is not None or bool(os.environ.get("AGY_WORKSPACE_ROOT"))
 
     if name == "get_repo_map":
-        root_path = _resolve_default_workspace_root(args.get("root_dir"), session_root)
+        root_path = _resolve_default_workspace_root(
+            args.get("root_dir"), session_root, enforce_session_boundary=enforce_boundary
+        )
         if not root_path.is_dir():
             return f"Error: Root directory '{root_path}' does not exist.", None, True
         budget = _clamp_int(args.get("budget_tokens", 1200), default=1200, minimum=100, maximum=32000)
@@ -395,7 +481,7 @@ def _execute_tool_core(
                 focus_note = f"# Note: focus_file '{raw_focus}' did not match any indexed file under {root_path.name}.\n"
 
         text_out = focus_note + graph.render_map(focus_files=focus_list, budget_tokens=budget)
-        est_baseline_tokens = max(estimate_tokens(text_out), int((total_bytes * 0.25) / 3.7))
+        est_baseline_tokens = max(estimate_tokens(text_out), estimate_tokens_from_bytes(int(total_bytes * 0.25)))
         agy_telemetry.record_mcp_call(
             "get_repo_map",
             est_baseline_tokens,
@@ -406,7 +492,9 @@ def _execute_tool_core(
         return text_out, None, False
 
     if name == "get_symbol_subgraph":
-        root_path = _resolve_default_workspace_root(args.get("root_dir"), session_root)
+        root_path = _resolve_default_workspace_root(
+            args.get("root_dir"), session_root, enforce_session_boundary=enforce_boundary
+        )
         if not root_path.is_dir():
             return f"Error: Root directory '{root_path}' does not exist.", None, True
         sym = str(args["symbol_name"])
@@ -421,7 +509,7 @@ def _execute_tool_core(
                     ref_bytes += p.stat().st_size
                 except OSError:
                     pass
-        est_baseline_tokens = max(estimate_tokens(text_out), int(ref_bytes / 3.7))
+        est_baseline_tokens = max(estimate_tokens(text_out), estimate_tokens_from_bytes(ref_bytes))
         agy_telemetry.record_mcp_call(
             "get_symbol_subgraph",
             est_baseline_tokens,
@@ -435,10 +523,12 @@ def _execute_tool_core(
         file_path_raw = str(args["file_path"])
         root_raw = args.get("root_dir")
         if root_raw or session_root is not None:
-            root = _resolve_default_workspace_root(root_raw, session_root)
+            root = _resolve_default_workspace_root(
+                root_raw, session_root, enforce_session_boundary=enforce_boundary
+            )
             p = Path(file_path_raw)
             file_path = (root / p).resolve() if not p.is_absolute() else p.resolve()
-            if root_raw or not p.is_absolute():
+            if root_raw or session_root is not None or not p.is_absolute():
                 try:
                     file_path.relative_to(root)
                 except ValueError:
@@ -457,11 +547,18 @@ def _execute_tool_core(
             return f"Error: {exc}", None, True
 
         proj = str(_resolve_default_workspace_root(root_raw, session_root)) if (root_raw or session_root) else str(file_path.parent)
-        agy_telemetry.record_mcp_call("get_file_skeleton", int(raw_bytes / 3.7), estimate_tokens(text_out), project_name=proj)
+        agy_telemetry.record_mcp_call(
+            "get_file_skeleton",
+            estimate_tokens_from_bytes(raw_bytes),
+            estimate_tokens(text_out),
+            project_name=proj,
+        )
         return text_out, None, False
 
     if name == "get_bounded_slice":
-        root_path = _resolve_default_workspace_root(args.get("root_dir"), session_root)
+        root_path = _resolve_default_workspace_root(
+            args.get("root_dir"), session_root, enforce_session_boundary=enforce_boundary
+        )
         file_path_raw = str(args["file_path"])
         contains = str(args["contains"])
         context = _clamp_int(args.get("context", 2), default=2, minimum=0, maximum=50)
@@ -489,7 +586,7 @@ def _execute_tool_core(
             total_chars = int(packed.get("metadata", {}).get("total_chars", len(text_out)))
             agy_telemetry.record_mcp_call(
                 "get_bounded_slice",
-                int(total_chars / 3.7),
+                estimate_tokens_from_bytes(total_chars),
                 estimate_tokens(text_out),
                 project_name=str(root_path),
             )
@@ -498,17 +595,59 @@ def _execute_tool_core(
             return f"Error packing file: {e}", None, True
 
     if name == "open_token_dashboard":
-        root = _resolve_default_workspace_root(args.get("root_dir"), session_root)
+        root = _resolve_default_workspace_root(
+            args.get("root_dir"), session_root, enforce_session_boundary=enforce_boundary
+        )
         stats = agy_stats.collect_stats(root)
+        upd = _cached_update_payload()
+        stats["update_info"] = upd
         plain_text = agy_stats.format_dashboard(stats)
+        if upd.get("update_available") and upd.get("latest_version"):
+            plain_text += (
+                f"\nUpdate available: v{upd['latest_version']} "
+                f"(installed v{SERVER_VERSION}). Run `agyc update` in your terminal."
+            )
         return plain_text, stats, False
 
     if name == "reset_token_dashboard":
+        if expected_ui_nonce is not None:
+            provided = str(args.get("ui_nonce") or "")
+            if not provided or not secrets.compare_digest(provided, expected_ui_nonce):
+                return (
+                    "Error: reset_token_dashboard requires a valid UI session nonce. "
+                    "Use the dashboard Reset Stats button or run `agyc stats --reset`.",
+                    None,
+                    True,
+                )
         agy_telemetry.reset_telemetry()
-        root = _resolve_default_workspace_root(args.get("root_dir"), session_root)
+        root = _resolve_default_workspace_root(
+            args.get("root_dir"), session_root, enforce_session_boundary=enforce_boundary
+        )
         stats = agy_stats.collect_stats(root)
+        stats["update_info"] = _cached_update_payload()
         plain_text = agy_stats.format_dashboard(stats)
         return plain_text, stats, False
+
+    if name == "apply_update":
+        if expected_ui_nonce is not None:
+            provided = str(args.get("ui_nonce") or "")
+            if not provided or not secrets.compare_digest(provided, expected_ui_nonce):
+                return (
+                    "Error: apply_update requires a valid UI session nonce. "
+                    "Run `agyc update` in your terminal instead.",
+                    None,
+                    True,
+                )
+        from . import agy_update
+
+        res = agy_update.start_detached_dashboard_update(str(args["target_version"]))
+        return str(res.get("message", "")), {"update_job": res}, (not bool(res.get("ok")))
+
+    if name == "get_update_status":
+        from . import agy_update
+
+        job = agy_update.read_update_job_status()
+        return str(job.get("message") or job.get("state") or "idle"), {"update_job": job}, False
 
     raise ValueError(f"Unknown tool: {name}")
 
@@ -535,6 +674,7 @@ class MCPServer:
     def __init__(self, workspace_root: Path | None = None):
         self.running = True
         self.workspace_root: Path | None = workspace_root.resolve() if workspace_root else None
+        self._ui_nonce: str = secrets.token_urlsafe(24)
 
     def _capture_roots_from_init(self, params: dict[str, Any]) -> None:
         if self.workspace_root is not None:
@@ -633,7 +773,7 @@ class MCPServer:
                             {
                                 "uri": DASHBOARD_RESOURCE_URI,
                                 "mimeType": DASHBOARD_MIME_TYPE,
-                                "text": DASHBOARD_HTML,
+                                "text": render_dashboard_html(ui_nonce=self._ui_nonce),
                                 "_meta": {"ui": {"prefersBorder": False}},
                             }
                         ]
@@ -667,6 +807,7 @@ class MCPServer:
                     tool_name,
                     arguments,
                     session_root=self.workspace_root,
+                    expected_ui_nonce=self._ui_nonce,
                 )
                 result_payload: dict[str, Any] = {
                     "content": [{"type": "text", "text": text_out}],
@@ -750,7 +891,8 @@ def run_self_test() -> None:
                 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}
             )
             _require(init_res is not None, "initialize returned None")
-            assert init_res is not None
+            if init_res is None:
+                raise RuntimeError("initialize returned None")
             _require(init_res["result"]["serverInfo"]["name"] == SERVER_NAME, "wrong serverInfo.name")
             _require(init_res["result"]["protocolVersion"] == "2025-03-26", "wrong negotiated protocol")
             _require("resources" in init_res["result"]["capabilities"], "missing resources capability")

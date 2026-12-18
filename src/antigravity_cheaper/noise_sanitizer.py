@@ -2,21 +2,23 @@
 """Noise Sanitizer & 24/7 PreToolUse Guard for Antigravity (AGY).
 
 Intercepts `run_command` and `read_file` tool calls before execution:
-1. Quote-aware command segmentation: parses shell chains (`&&`, `||`, `;`, `|`) without
-   matching commands hidden inside commit messages or quoted strings.
-2. Pipeline Safety: detects pipes to machine utilities (`xargs`, `wc`, `awk`, `jq`, etc.)
-   and preserves raw streams untouched.
+1. Quote-aware command segmentation with exact character spans: parses shell chains
+   (`&&`, `||`, `;`, `|`) without matching commands hidden inside commit messages or quotes,
+   and rewrites ONLY the matched segment (never altering `git commit -m "fix git log"`).
+2. Pipeline & redirection safety: preserves machine-readable pipes (`| xargs/wc/awk/jq`)
+   and output redirections (`cat big.log > copy.log`), while catching `grep -v` non-paging.
 3. Blocks `cat` / `type` / `Get-Content` over existing large files across all chained
    subcommands (supports flags like `-n` and absolute paths; never denies missing files).
-4. Wraps test runners (`pytest`, `pytest -v`, `uv run pytest`, `npm test`, `cargo test`,
-   `go test`, etc.) while excluding watch modes (`--watch`, `--watchAll`, `-w`) and
-   non-execution flags (`--version`, `-V`, `--help`, `-h`), preserving exit codes safely.
-5. Bounds unpaged `git log` (including `git -C <repo> log`) with `-n <limit> --oneline`.
+4. Wraps test runners (`pytest`, `pytest -v`, `uv/poetry/pipenv/hatch run pytest`, `npm test`,
+   `cargo test`, `go test`, `tox`, `make test`, `jest -w 4`) while excluding watch modes
+   (`--watch`, `--watchAll`, `vitest -w`) and non-execution flags (`--version`, `-V`, `-h`),
+   creating `.gemini/scratch/.gitignore` and preserving exit codes without killing persistent shells.
+5. Bounds unpaged `git log` (including `git -C repo -c k=v --no-pager log`) with `-n <limit> --oneline`.
 6. Guards blind unbounded `read_file` calls (>250 lines by default, configurable via
    `antigravity-cheaper.toml` or `AGY_READ_GUARD_LINES` / `AGY_READ_GUARD_MODE=deny|rewrite`),
-   crediting real measured savings on bounded slices and exempting only verified agent
-   config directories (not generic project folders named `mcp` or `rules`).
-7. Isolates telemetry recording from guard decisions so metric errors never disable protection.
+   deduplicating bounded-slice counterfactuals per conversation+file and separating direct
+   measured rewrites (`read_rewritten`) from counterfactual estimates (`read_bounded`).
+7. Prints and flushes the decision BEFORE O(1) telemetry append so hook latency stays constant.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from .agy_pricing import (
     DEFAULT_READ_GUARD_FAST_BYTES,
     DEFAULT_READ_GUARD_LINES,
     estimate_tokens,
+    estimate_tokens_from_bytes,
     load_guard_config,
 )
 
@@ -52,15 +55,19 @@ ANSI_ESCAPE_REGEX = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 # Case-sensitive non-execution test flags (NOTE: lowercase -v is verbose, NOT --version!)
 NON_EXEC_TEST_FLAGS = {"--version", "-V", "--help", "-h"}
 
-# Watch-mode flags that run interactively and must never be wrapped
-WATCH_MODE_FLAGS = {"--watch", "--watchall", "--watch-all", "-w"}
+# Universal watch-mode flags (NOTE: `-w` is watch ONLY for vitest; in jest `-w 4` sets workers!)
+WATCH_MODE_FLAGS = {"--watch", "--watchall", "--watch-all"}
 
 # Machine pipe utilities whose input format must never be altered
 MACHINE_PIPE_CMDS = {"xargs", "wc", "awk", "cut", "sort", "uniq", "jq", "column"}
 
 # Paging utilities / PowerShell flags indicating output is already bounded
-PAGING_PIPE_CMDS = {"head", "tail", "more", "less", "sls", "grep", "findstr", "rg"}
+PAGING_STRICT_CMDS = {"head", "tail", "more", "less"}
+PAGING_FILTER_CMDS = {"sls", "select-string", "grep", "egrep", "fgrep", "findstr", "rg"}
 PAGING_PS_FLAGS = {"-tail", "-head", "-totalcount", "-first", "-last"}
+
+# Git global options that take a separate following argument
+GIT_GLOBAL_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
 
 # Git log explicit limit flags
 GIT_LOG_PAGED_REGEX = re.compile(
@@ -142,74 +149,79 @@ def sanitize_output(output_text: str, command: str = "") -> str:
 
 
 # ---------------------------------------------------------------------------
-# Quote-aware Shell Tokenizer (POSIX + PowerShell friendly)
+# Quote-aware Shell Tokenizer with Exact Character Spans (POSIX + PowerShell)
 # ---------------------------------------------------------------------------
 
 
-def _split_command_segments(cmd_line: str) -> list[tuple[str, str]]:
-    """Split a shell command into (segment_text, trailing_operator) respecting quotes.
+def _split_command_segments_with_spans(cmd_line: str) -> tuple[list[tuple[str, str, int, int]], bool]:
+    """Split a shell command into `(segment_text, trailing_op, start_idx, end_idx)` respecting quotes.
 
-    Operators recognized outside quotes: `&&`, `||`, `;`, `|`.
+    Returns `(segments, has_unclosed_quote)`.
     """
-    segments: list[tuple[str, str]] = []
-    buf: list[str] = []
+    segments: list[tuple[str, str, int, int]] = []
     in_single = False
     in_double = False
+    seg_start = 0
     i = 0
     n = len(cmd_line)
+
+    def _push(end_pos: int, op: str) -> None:
+        raw_seg = cmd_line[seg_start:end_pos]
+        if raw_seg.strip():
+            lead = len(raw_seg) - len(raw_seg.lstrip())
+            trail = len(raw_seg) - len(raw_seg.rstrip())
+            s_idx = seg_start + lead
+            e_idx = end_pos - trail
+            segments.append((cmd_line[s_idx:e_idx], op, s_idx, e_idx))
 
     while i < n:
         ch = cmd_line[i]
 
-        # Backslash escape outside single quotes (POSIX) — preserve Windows paths like C:\foo
+        # Backslash escape outside single quotes — preserve Windows paths like C:\foo
         if ch == "\\" and not in_single and i + 1 < n and cmd_line[i + 1] in ('"', "'", ";", "|", "&"):
-            buf.append(ch)
-            buf.append(cmd_line[i + 1])
             i += 2
             continue
 
         if ch == "'" and not in_double:
             in_single = not in_single
-            buf.append(ch)
             i += 1
             continue
 
         if ch == '"' and not in_single:
             in_double = not in_double
-            buf.append(ch)
             i += 1
             continue
 
         if not in_single and not in_double:
             two = cmd_line[i : i + 2]
             if two in ("&&", "||"):
-                seg = "".join(buf).strip()
-                if seg:
-                    segments.append((seg, two))
-                buf = []
+                _push(i, two)
                 i += 2
+                seg_start = i
                 continue
             if ch in (";", "|"):
-                seg = "".join(buf).strip()
-                if seg:
-                    segments.append((seg, ch))
-                buf = []
+                _push(i, ch)
                 i += 1
+                seg_start = i
                 continue
 
-        buf.append(ch)
         i += 1
 
-    tail = "".join(buf).strip()
-    if tail:
-        segments.append((tail, ""))
-    return segments
+    _push(n, "")
+    return segments, (in_single or in_double)
 
 
-def _tokenize_segment(segment: str) -> list[str]:
-    """Tokenize a single shell segment respecting single and double quotes."""
-    tokens: list[str] = []
+def _split_command_segments(cmd_line: str) -> list[tuple[str, str]]:
+    """Backward-compatible wrapper returning `(segment_text, trailing_operator)`."""
+    segs, _ = _split_command_segments_with_spans(cmd_line)
+    return [(s, op) for s, op, _, _ in segs]
+
+
+def _tokenize_segment_with_spans(segment: str) -> tuple[list[tuple[str, int, int]], bool]:
+    """Tokenize a single shell segment returning `[(token_text, start, end)]` and `unclosed_quote`."""
+    tokens: list[tuple[str, int, int]] = []
     cur: list[str] = []
+    tok_start: int | None = None
     in_single = False
     in_double = False
     i = 0
@@ -218,37 +230,51 @@ def _tokenize_segment(segment: str) -> list[str]:
     while i < n:
         ch = segment[i]
         if ch == "\\" and not in_single and i + 1 < n and segment[i + 1] in ('"', "'"):
+            if tok_start is None:
+                tok_start = i
             cur.append(segment[i + 1])
             i += 2
             continue
         if ch == "'" and not in_double:
+            if tok_start is None:
+                tok_start = i
             in_single = not in_single
             i += 1
             continue
         if ch == '"' and not in_single:
+            if tok_start is None:
+                tok_start = i
             in_double = not in_double
             i += 1
             continue
         if ch.isspace() and not in_single and not in_double:
-            if cur:
-                tokens.append("".join(cur))
+            if tok_start is not None:
+                tokens.append(("".join(cur), tok_start, i))
                 cur = []
+                tok_start = None
             i += 1
             continue
+        if tok_start is None:
+            tok_start = i
         cur.append(ch)
         i += 1
 
-    if cur:
-        tokens.append("".join(cur))
-    return tokens
+    if tok_start is not None:
+        tokens.append(("".join(cur), tok_start, n))
+    return tokens, (in_single or in_double)
 
 
-def _unwrap_runner_prefix(tokens: list[str]) -> list[str]:
-    """Strip leading env vars, `env`, or `uv run [flags]` prefixes to expose the actual command."""
+def _tokenize_segment(segment: str) -> list[str]:
+    """Tokenize a single shell segment respecting single and double quotes."""
+    toks, _ = _tokenize_segment_with_spans(segment)
+    return [t for t, _, _ in toks]
+
+
+def _unwrap_runner_prefix_index(tokens: list[str]) -> int:
+    """Return the index of the actual executable after env/VAR=/uv/poetry/pipenv/hatch/pdm prefixes."""
     idx = 0
     n = len(tokens)
 
-    # Skip leading PowerShell call operator '&' or VAR=VAL assignments
     while idx < n:
         tok = tokens[idx]
         if tok == "&":
@@ -264,16 +290,28 @@ def _unwrap_runner_prefix(tokens: list[str]) -> list[str]:
             continue
         break
 
-    # Unwrap `uv run [uv options...] <cmd>`
-    if idx + 1 < n and Path(tokens[idx]).stem.lower() == "uv" and tokens[idx + 1].lower() == "run":
-        idx += 2
-        while idx < n and tokens[idx].startswith("-"):
-            opt = tokens[idx]
-            idx += 1
-            if opt in ("--directory", "--group", "--extra", "--python", "--with", "-p") and idx < n:
+    # Unwrap `uv run [flags...] <cmd>` / `poetry run` / `pipenv run` / `hatch run` / `pdm run`
+    if idx + 1 < n:
+        launcher = Path(tokens[idx]).stem.lower()
+        sub = tokens[idx + 1].lower()
+        if launcher == "uv" and sub == "run":
+            idx += 2
+            while idx < n and tokens[idx].startswith("-"):
+                opt = tokens[idx]
+                idx += 1
+                if opt in ("--directory", "--group", "--extra", "--python", "--with", "-p") and idx < n:
+                    idx += 1
+        elif launcher in ("poetry", "pipenv", "hatch", "pdm") and sub == "run":
+            idx += 2
+            while idx < n and tokens[idx].startswith("-"):
                 idx += 1
 
-    return tokens[idx:]
+    return idx
+
+
+def _unwrap_runner_prefix(tokens: list[str]) -> list[str]:
+    """Strip leading env vars, `env`, or runner prefixes (`uv/poetry/pipenv/hatch/pdm run`)."""
+    return tokens[_unwrap_runner_prefix_index(tokens) :]
 
 
 def _is_test_runner_tokens(tokens: list[str]) -> bool:
@@ -296,7 +334,14 @@ def _is_test_runner_tokens(tokens: list[str]) -> bool:
     exe = Path(core[0]).stem.lower()
     rest_lower = [t.lower() for t in core[1:]]
 
-    if exe in ("pytest", "vitest", "jest", "mocha"):
+    # `-w` means watch ONLY in vitest; in jest `-w 4` sets worker concurrency!
+    is_vitest = exe == "vitest" or (exe == "npx" and rest_lower and rest_lower[0] == "vitest")
+    if is_vitest and "-w" in rest_lower:
+        return False
+
+    if exe in ("pytest", "vitest", "jest", "mocha", "tox"):
+        return True
+    if exe == "make" and rest_lower and rest_lower[0] in ("test", "check"):
         return True
     if exe in ("python", "python3", "py"):
         if "-m" in rest_lower:
@@ -320,10 +365,10 @@ def _is_test_runner_tokens(tokens: list[str]) -> bool:
     return False
 
 
-def _has_machine_pipe(segments: list[tuple[str, str]]) -> bool:
+def _has_machine_pipe(segments: list[tuple[str, str, int, int]]) -> bool:
     """Detect if any pipe feeds a machine-readable utility (xargs, wc, awk, jq, etc.)."""
     for idx in range(len(segments) - 1):
-        _, op = segments[idx]
+        _, op, _, _ = segments[idx]
         if op == "|":
             next_tokens = _tokenize_segment(segments[idx + 1][0])
             if next_tokens and Path(next_tokens[0]).stem.lower() in MACHINE_PIPE_CMDS:
@@ -331,34 +376,64 @@ def _has_machine_pipe(segments: list[tuple[str, str]]) -> bool:
     return False
 
 
-def _segment_has_paging(segments: list[tuple[str, str]], seg_idx: int) -> bool:
-    """Return True if segment `seg_idx` is bounded by PowerShell paging flags or a paging pipe."""
+def _segment_has_paging(segments: list[tuple[str, str, int, int]], seg_idx: int) -> bool:
+    """Return True if segment `seg_idx` is bounded by PowerShell paging flags or a paging pipe.
+
+    NOTE: Inverted filters (`grep -v`, `grep --invert-match`, `Select-String -NotMatch`) can
+    emit virtually the entire file and are intentionally NOT treated as bounded paging.
+    """
     tokens = _tokenize_segment(segments[seg_idx][0])
     if any(t.lower() in PAGING_PS_FLAGS for t in tokens):
         return True
 
-    # Follow immediate pipe chain from seg_idx
     idx = seg_idx
     while idx < len(segments) - 1 and segments[idx][1] == "|":
         next_tokens = _tokenize_segment(segments[idx + 1][0])
         if next_tokens:
             cmd = Path(next_tokens[0]).stem.lower()
-            if cmd in PAGING_PIPE_CMDS:
+            next_args = [t.lower() for t in next_tokens[1:]]
+            if cmd in PAGING_STRICT_CMDS:
                 return True
-            if cmd in ("select-object", "select") and any(
-                t.lower() in ("-first", "-last") for t in next_tokens[1:]
-            ):
+            if cmd in PAGING_FILTER_CMDS:
+                # Reject inverted grep/findstr/Select-String filters (they pass nearly everything!)
+                is_inverted = (
+                    "-v" in next_args
+                    or "--invert-match" in next_args
+                    or "-notmatch" in next_args
+                    or "/v" in next_args
+                )
+                if not is_inverted:
+                    return True
+            if cmd in ("select-object", "select") and any(t in ("-first", "-last") for t in next_args):
+                return True
+            if cmd in ("out-file", "set-content", "add-content"):
                 return True
         idx += 1
     return False
 
 
+def _has_stdout_redirection(tokens: list[str]) -> bool:
+    """Return True if command redirects stdout to a file (e.g. `cat big.log > copy.log`)."""
+    for tok in tokens:
+        if tok in (">", ">>", "1>", "1>>", "&>", "&>>"):
+            return True
+        if re.match(r"^(?:1?>{1,2}|&>{1,2}).+", tok):
+            return True
+    return False
+
+
 def _extract_cat_targets(tokens: list[str]) -> list[str]:
-    """Extract file path targets from a `cat`/`type`/`Get-Content`/`gc` command, ignoring flags."""
+    """Extract file path targets from a `cat`/`type`/`Get-Content`/`gc` command, ignoring flags.
+
+    Returns [] when stdout is redirected to a file (nothing dumped into agent context).
+    """
     if not tokens:
         return []
     cmd = Path(tokens[0]).stem.lower()
     if cmd not in ("cat", "type", "get-content", "gc"):
+        return []
+
+    if _has_stdout_redirection(tokens[1:]):
         return []
 
     targets: list[str] = []
@@ -376,8 +451,7 @@ def _extract_cat_targets(tokens: list[str]) -> list[str]:
             continue
         if tok.startswith("-"):
             continue
-        # Note: Do NOT skip Unix absolute paths like `/var/log/app.log`!
-        # Only skip Windows cmd.exe switches like `/a` or `/b` (2-char slash flags)
+        # Only skip 2-char Windows cmd.exe switches like `/a` or `/b`; keep Unix paths `/var/log/x`
         if len(tok) == 2 and tok.startswith("/") and tok[1].isalpha():
             continue
         if tok in (">", ">>", "2>&1", "<"):
@@ -392,12 +466,7 @@ def _is_large_existing_file(
     bytes_threshold: int = DEFAULT_CAT_GUARD_BYTES,
     lines_threshold: int = DEFAULT_CAT_GUARD_LINES,
 ) -> tuple[bool, str, int]:
-    """Inspect an EXISTING file's size and line count.
-
-    Never denies nonexistent files (lets the shell report the real missing-file error
-    and avoids crediting phantom token savings).
-    Returns (is_large, detail_reason, estimated_tokens).
-    """
+    """Inspect an EXISTING file's size and line count (never denies missing files)."""
     clean_path = file_path.strip("\"'")
     target_file: Path | None = None
 
@@ -414,7 +483,7 @@ def _is_large_existing_file(
 
     try:
         size_bytes = target_file.stat().st_size
-        est_tok = max(1, int(size_bytes / 3.7))
+        est_tok = estimate_tokens_from_bytes(size_bytes)
         if size_bytes > bytes_threshold:
             return True, f"file of {size_bytes:,} bytes (threshold: {bytes_threshold:,} B)", est_tok
 
@@ -428,16 +497,46 @@ def _is_large_existing_file(
     return False, "", 0
 
 
-def _rewrite_git_log_command(stripped_cmd: str, limit: int = DEFAULT_GIT_LOG_LIMIT) -> str:
-    """Rewrite unpaged `git [options] log` (including `git -C repo log`) to include `-n <limit> --oneline`."""
-    # Match `git` followed by optional global flags like `-C <path>` and `log`
-    pat = re.compile(
-        r"(\bgit\b(?:\s+-C\s+(?:\"[^\"]+\"|'[^']+'|\S+))*\s+log\b)",
-        re.IGNORECASE,
-    )
-    if "--oneline" in stripped_cmd:
-        return pat.sub(rf"\1 -n {limit}", stripped_cmd, count=1)
-    return pat.sub(rf"\1 -n {limit} --oneline", stripped_cmd, count=1)
+def _find_git_log_token_span(seg_text: str) -> tuple[int, int] | None:
+    """Locate the exact `(start, end)` span of the `log` subcommand token in a git segment.
+
+    Skips runner prefixes and all git global options (`-C <dir>`, `-c k=v`, `--no-pager`,
+    `--git-dir=...`, `--work-tree=...`, etc.). Returns None if unclosed quotes or not `git log`.
+    """
+    tok_spans, unclosed = _tokenize_segment_with_spans(seg_text)
+    if unclosed or not tok_spans:
+        return None
+
+    toks = [t for t, _, _ in tok_spans]
+    base_idx = _unwrap_runner_prefix_index(toks)
+    if base_idx >= len(toks) or Path(toks[base_idx]).stem.lower() != "git":
+        return None
+
+    sub_idx = base_idx + 1
+    while sub_idx < len(toks):
+        t = toks[sub_idx]
+        if t in GIT_GLOBAL_VALUE_FLAGS and sub_idx + 1 < len(toks):
+            sub_idx += 2
+            continue
+        if t.startswith("-"):
+            sub_idx += 1
+            continue
+        break
+
+    if sub_idx < len(toks) and toks[sub_idx].lower() == "log":
+        return tok_spans[sub_idx][1], tok_spans[sub_idx][2]
+    return None
+
+
+def _rewrite_git_log_in_segment(seg_text: str, limit: int = DEFAULT_GIT_LOG_LIMIT) -> str:
+    """Insert `-n <limit> [--oneline]` right after the exact `log` subcommand token in `seg_text`."""
+    span = _find_git_log_token_span(seg_text)
+    if span is None:
+        return seg_text
+    _, log_end = span
+    toks = [t.lower() for t in _tokenize_segment(seg_text)]
+    insertion = f" -n {limit}" if "--oneline" in toks else f" -n {limit} --oneline"
+    return seg_text[:log_end] + insertion + seg_text[log_end:]
 
 
 def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
@@ -447,7 +546,7 @@ def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
 
     stripped_cmd = cmd_line.strip()
     cfg = load_guard_config(cwd)
-    segments = _split_command_segments(stripped_cmd)
+    segments, has_unclosed = _split_command_segments_with_spans(stripped_cmd)
     if not segments:
         return {"decision": "allow"}
 
@@ -459,7 +558,7 @@ def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
         }
 
     # 1. Rule: Prohibit `cat` / `type` / `Get-Content` over existing large files in ANY subcommand
-    for seg_idx, (seg_text, _) in enumerate(segments):
+    for seg_idx, (seg_text, _, _, _) in enumerate(segments):
         tokens = _tokenize_segment(seg_text)
         targets = _extract_cat_targets(tokens)
         if not targets or _segment_has_paging(segments, seg_idx):
@@ -483,29 +582,35 @@ def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
 
     # 2. Rule: Test runners (checked across real tokenized segments, never inside quotes)
     if "test_output.log" not in stripped_cmd:
-        has_test_runner = any(_is_test_runner_tokens(_tokenize_segment(seg_text)) for seg_text, _ in segments)
+        has_test_runner = any(_is_test_runner_tokens(_tokenize_segment(seg_text)) for seg_text, _, _, _ in segments)
         if has_test_runner:
             log_rel_dir = ".gemini/scratch"
             log_rel_file = ".gemini/scratch/test_output.log"
             tail_lines = cfg["test_tail_lines"]
 
             if sys.platform == "win32":
+                # Wrap in `& { ... }` and set `$global:LASTEXITCODE` + `$host.SetShouldExit($__agy_ec)`
+                # so exit codes propagate accurately WITHOUT calling `exit` (safe in persistent shells).
+                # Also writes `.gemini/scratch/.gitignore` so logs never pollute `git status`.
                 wrapped_cmd = (
+                    f"& {{ "
                     f"if (!(Test-Path -Path '{log_rel_dir}')) {{ "
-                    f"New-Item -ItemType Directory -Force -Path '{log_rel_dir}' | Out-Null }}; "
+                    f"New-Item -ItemType Directory -Force -Path '{log_rel_dir}' | Out-Null; "
+                    f"Set-Content -Path '{log_rel_dir}/.gitignore' -Value '*' -Encoding ascii }}; "
                     f"$global:LASTEXITCODE = 0; "
                     f"& {{ {stripped_cmd} }} *>&1 | "
                     f"Out-File -FilePath '{log_rel_file}' -Encoding utf8; "
                     f"$__agy_ec = if ($null -ne $LASTEXITCODE) {{ $LASTEXITCODE }} elseif ($?) {{ 0 }} else {{ 1 }}; "
                     f"Get-Content '{log_rel_file}' -Tail {tail_lines}; "
                     f"Write-Output '[full output saved to: {log_rel_file}]'; "
-                    f"exit $__agy_ec"
+                    f"$global:LASTEXITCODE = $__agy_ec; "
+                    f"if ($__agy_ec -ne 0) {{ $host.SetShouldExit($__agy_ec) }} "
+                    f"}}"
                 )
             else:
-                # Wrap in a subshell `(...)` so `exit $__agy_ec` returns the exact exit code
-                # without ever killing a persistent parent shell!
                 wrapped_cmd = (
                     f"( mkdir -p '{log_rel_dir}' && "
+                    f"[ -f '{log_rel_dir}/.gitignore' ] || printf '*\\n' > '{log_rel_dir}/.gitignore'; "
                     f"({stripped_cmd}) > '{log_rel_file}' 2>&1; "
                     f"__agy_ec=$?; "
                     f"tail -n {tail_lines} '{log_rel_file}'; "
@@ -522,35 +627,37 @@ def process_command(cmd_line: str, cwd: str) -> dict[str, Any]:
                 "overwrite": {"CommandLine": wrapped_cmd},
             }
 
-    # 3. Rule: Unpaged `git log` (handles `git -C repo log` and checks tokens, not quoted strings)
-    for seg_idx, (seg_text, _) in enumerate(segments):
-        tokens = _unwrap_runner_prefix(_tokenize_segment(seg_text))
-        if not tokens or Path(tokens[0]).stem.lower() != "git":
-            continue
-        # Find subcommand after optional git global flags like `-C <dir>`
-        sub_idx = 1
-        while sub_idx < len(tokens):
-            t = tokens[sub_idx]
-            if t == "-C" and sub_idx + 1 < len(tokens):
-                sub_idx += 2
+    # 3. Rule: Unpaged `git log` — rewrite ONLY the matched segment span (never commit messages!)
+    if not has_unclosed:
+        limit = cfg["git_log_limit"]
+        replacements: list[tuple[int, int, str]] = []
+        for seg_idx, (seg_text, _, s_start, s_end) in enumerate(segments):
+            if _find_git_log_token_span(seg_text) is None:
                 continue
-            if t.startswith("-"):
-                sub_idx += 1
+            if GIT_LOG_PAGED_REGEX.search(seg_text) or _segment_has_paging(segments, seg_idx):
                 continue
-            break
-        if sub_idx < len(tokens) and tokens[sub_idx].lower() == "log":
-            if not GIT_LOG_PAGED_REGEX.search(seg_text) and not _segment_has_paging(segments, seg_idx):
-                limit = cfg["git_log_limit"]
-                modified_cmd = _rewrite_git_log_command(stripped_cmd, limit=limit)
-                if modified_cmd != stripped_cmd:
-                    return {
-                        "decision": "allow",
-                        "reason": (
-                            f"Unbounded 'git log' detected: bounded with '-n {limit} --oneline' "
-                            "to safeguard context window."
-                        ),
-                        "overwrite": {"CommandLine": modified_cmd},
-                    }
+            rewritten_seg = _rewrite_git_log_in_segment(seg_text, limit=limit)
+            if rewritten_seg != seg_text:
+                replacements.append((s_start, s_end, rewritten_seg))
+
+        if replacements:
+            out_parts: list[str] = []
+            cursor = 0
+            for s_start, s_end, rewritten_seg in replacements:
+                out_parts.append(stripped_cmd[cursor:s_start])
+                out_parts.append(rewritten_seg)
+                cursor = s_end
+            out_parts.append(stripped_cmd[cursor:])
+            modified_cmd = "".join(out_parts)
+            if modified_cmd != stripped_cmd:
+                return {
+                    "decision": "allow",
+                    "reason": (
+                        f"Unbounded 'git log' detected: bounded with '-n {limit} --oneline' "
+                        "to safeguard context window."
+                    ),
+                    "overwrite": {"CommandLine": modified_cmd},
+                }
 
     return {"decision": "allow"}
 
@@ -602,10 +709,10 @@ def _is_exempt_read_path(target: Path, cwd: str, extra_exempt: list[str] | None 
     return False
 
 
-def _measure_bounded_read_savings(target: Path, start_line: int | None, end_line: int | None) -> tuple[int, int]:
-    """Measure real tokens avoided when a bounded read slices a larger text file.
+def _estimate_bounded_read_avoided(target: Path, start_line: int | None, end_line: int | None) -> tuple[int, int]:
+    """Estimate counterfactual tokens avoided vs. a full-file read when slicing a larger text file.
 
-    Returns (tokens_saved, full_file_tokens).
+    Returns (estimated_avoided_tokens, full_file_tokens). Deduplicated per (conv, file) by telemetry.
     """
     if target.suffix.lower() in BINARY_EXTENSIONS or not target.is_file():
         return 0, 0
@@ -627,21 +734,20 @@ def _measure_bounded_read_savings(target: Path, start_line: int | None, end_line
     if read_lines >= total_lines:
         return 0, 0
 
-    full_tokens = max(1, int(size_bytes / 3.7))
-    read_tokens = int(full_tokens * (read_lines / total_lines))
+    full_tokens = estimate_tokens_from_bytes(size_bytes)
+    read_tokens = max(1, int(full_tokens * (read_lines / total_lines)))
     return max(0, full_tokens - read_tokens), full_tokens
 
 
 def process_read_file(tool_args: dict[str, Any], cwd: str) -> tuple[dict[str, Any], str, int]:
-    """Deterministic 24/7 PreToolUse guard for `read_file`.
+    """Guard `read_file` against blind full dumps of large code files.
 
-    - Bounded reads (StartLine/EndLine): ALWAYS allowed immediately, crediting real
-      measured tokens avoided vs. reading the full file (`read_bounded`).
-    - Small files (<=threshold lines), docs/images, and verified agent config roots: allowed.
+    - Bounded reads (`StartLine`/`EndLine` supplied): allowed immediately; returns `read_bounded`
+      with counterfactual avoided tokens (deduplicated per conversation+file in telemetry).
     - Blind full dumps of large code/XML/log files (>threshold lines without bounds):
       - `mode="deny"` (default): blocks with a concise redirect to `get_file_skeleton` or bounded `read_file`.
-      - `mode="rewrite"` (opt-in via `AGY_READ_GUARD_MODE=rewrite` or `antigravity-cheaper.toml`):
-        rewrites arguments to `StartLine=1, EndLine=threshold` so the model avoids an extra retry turn.
+      - `mode="rewrite"`: rewrites arguments to `StartLine=1, EndLine=threshold` (`read_rewritten`,
+        counted as a direct measured intervention).
     Returns (decision_dict, event_kind, tokens_saved).
     """
     if not isinstance(tool_args, dict):
@@ -672,12 +778,12 @@ def process_read_file(tool_args: dict[str, Any], cwd: str) -> tuple[dict[str, An
         tool_args.get("ByteOffset") if tool_args.get("ByteOffset") is not None else tool_args.get("byte_offset")
     )
 
-    # 1. Already bounded -> allow immediately & credit real measured tokens avoided
+    # 1. Already bounded -> allow immediately & record deduplicated counterfactual estimate
     if start_line is not None or end_line is not None or byte_offset is not None:
         if target is not None and (start_line is not None or end_line is not None):
-            saved_tok, _ = _measure_bounded_read_savings(target, start_line, end_line)
-            if saved_tok > 0:
-                return {"decision": "allow"}, "read_bounded", saved_tok
+            avoided_tok, _ = _estimate_bounded_read_avoided(target, start_line, end_line)
+            if avoided_tok > 0:
+                return {"decision": "allow"}, "read_bounded", avoided_tok
         return {"decision": "allow"}, "read_allow", 0
 
     if target is None:
@@ -706,31 +812,30 @@ def process_read_file(tool_args: dict[str, Any], cwd: str) -> tuple[dict[str, An
     if line_count <= line_limit:
         return {"decision": "allow"}, "read_allow", 0
 
-    raw_tokens = max(1, int(size_bytes / 3.7))
+    raw_tokens = estimate_tokens_from_bytes(size_bytes)
     if guard_mode == "rewrite":
         saved_tok = max(0, raw_tokens - int(raw_tokens * (line_limit / line_count)))
         return (
             {
                 "decision": "allow",
                 "reason": (
-                    f"Auto-bounded read_file by 24/7 Token Guard: '{target.name}' has {line_count:,} lines. "
-                    f"Showing lines 1-{line_limit} first; use get_file_skeleton or StartLine/EndLine for other sections."
+                    f"Auto-bounded read_file on '{target.name}' ({line_count:,} lines) to lines 1-{line_limit} "
+                    "per antigravity-cheaper rewrite mode. Pass explicit StartLine/EndLine to inspect later sections."
                 ),
                 "overwrite": {"StartLine": 1, "EndLine": line_limit},
             },
-            "read_bounded",
+            "read_rewritten",
             saved_tok,
         )
 
-    est_saved = int(raw_tokens * 0.70)
+    est_saved = max(500, int(raw_tokens * 0.75))
     return (
         {
             "decision": "deny",
             "reason": (
-                f"Unbounded read_file blocked by 24/7 Token Guard: '{target.name}' has {line_count:,} lines "
-                f"(~{raw_tokens:,} tokens; limit: {line_limit} lines). "
-                f"Call 'get_file_skeleton' (antigravity-cheaper_agy-symbol-server) first to inspect signatures, "
-                f"or re-run 'read_file' with explicit StartLine and EndLine (e.g., StartLine=1, EndLine=150)."
+                f"Blocked unbounded read_file on '{target.name}' ({line_count:,} lines, ~{raw_tokens:,} tokens; "
+                f"limit {line_limit} lines). Call 'get_file_skeleton' first or pass explicit StartLine/EndLine "
+                f"(e.g. StartLine=1, EndLine=120) to save quota."
             ),
         },
         "read_guarded",
@@ -739,45 +844,58 @@ def process_read_file(tool_args: dict[str, Any], cwd: str) -> tuple[dict[str, An
 
 
 def _classify_command_event(cmd_line: str, cwd: str, response: dict[str, Any]) -> tuple[str, int]:
-    """Classify a run_command hook decision for live 24/7 guard telemetry (zero phantom savings)."""
-    decision = response.get("decision")
+    """Classify a `run_command` hook decision into `(event_kind, estimated_tokens_saved)`."""
+    decision = response.get("decision", "allow")
     if decision == "deny":
-        segments = _split_command_segments(cmd_line.strip())
-        saved = 0
-        for seg_text, _ in segments:
+        # Credit only real existing file size when blocking a large file dump
+        segments, _ = _split_command_segments_with_spans(cmd_line.strip())
+        for seg_text, _, _, _ in segments:
             for target_arg in _extract_cat_targets(_tokenize_segment(seg_text)):
                 is_large, _, est_tok = _is_large_existing_file(target_arg, cwd)
-                if is_large:
-                    saved += est_tok
-        return "cmd_blocked", saved
+                if is_large and est_tok > 0:
+                    return "cmd_blocked", est_tok
+        return "cmd_blocked", 0
 
-    overwrite_cmd = str((response.get("overwrite") or {}).get("CommandLine", ""))
-    if overwrite_cmd and overwrite_cmd.strip() != cmd_line.strip():
-        if "test_output.log" in overwrite_cmd:
-            return "cmd_sanitized", EST_TOKENS_SAVED_TEST_RUNNER
-        return "cmd_sanitized", EST_TOKENS_SAVED_GIT_LOG
-
+    overwrite = response.get("overwrite")
+    if isinstance(overwrite, dict) and overwrite.get("CommandLine"):
+        if overwrite["CommandLine"].strip() == cmd_line.strip():
+            return "cmd_allow", 0
+        reason = str(response.get("reason") or "").lower()
+        if "git log" in reason:
+            return "cmd_sanitized", EST_TOKENS_SAVED_GIT_LOG
+        return "cmd_sanitized", EST_TOKENS_SAVED_TEST_RUNNER
     return "cmd_allow", 0
 
 
+def _is_verified_client_session(conv_id: str, workspace_paths: list[Any]) -> bool:
+    """Return True only when payload carries a non-synthetic conversationId and an existing workspace path."""
+    if not conv_id or conv_id == "doctor-selftest" or os.environ.get("AGY_CHEAPER_TEST_MODE"):
+        return False
+    if not isinstance(workspace_paths, list) or not workspace_paths:
+        return False
+    for wp in workspace_paths:
+        if isinstance(wp, str) and wp.strip():
+            try:
+                if Path(wp.strip()).is_dir():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
-    # CLI mode (e.g. `agyc sanitize ...` or `agy-sanitize --cmd ...`)
-    if argv is not None or (len(sys.argv) > 1 and sys.argv[1] not in ("-",)):
+    args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list:
         parser = argparse.ArgumentParser(
-            description="Sanitize command lines and filter terminal outputs to suppress token noise.",
+            description="Noise Sanitizer & PreToolUse Hook for Antigravity-Cheaper.",
             prog="agyc sanitize",
         )
-        parser.add_argument("--cmd", help="Evaluate PreToolUse decision on a command line.")
-        parser.add_argument("--cwd", default="", help="Working directory context for file checks.")
-        parser.add_argument("--filter", help="Sanitize terminal output text (strip ANSI and clean states).")
-        parser.add_argument("--file", type=Path, help="Read and sanitize output from a file.")
-        parser.add_argument(
-            "--strip-ansi",
-            action="store_true",
-            help="Strip ANSI escape sequences only (from --filter, --file, or stdin).",
-        )
-
-        args = parser.parse_args(argv)
+        parser.add_argument("--cmd", help="Test PreToolUse decision for a shell command string.")
+        parser.add_argument("--cwd", default=None, help="Working directory for --cmd evaluation.")
+        parser.add_argument("--filter", default=None, help="Sanitize/strip ANSI from a literal output string.")
+        parser.add_argument("--file", type=Path, default=None, help="Sanitize/strip ANSI from a log file.")
+        parser.add_argument("--strip-ansi", action="store_true", help="Strip ANSI escape sequences from stdin/text.")
+        args = parser.parse_args(args_list)
 
         if args.cmd:
             decision = process_command(args.cmd, args.cwd or os.getcwd())
@@ -810,6 +928,7 @@ def main(argv: list[str] | None = None) -> int:
         raw_input_data = sys.stdin.read()
         if not raw_input_data or not raw_input_data.strip():
             json.dump({"decision": "allow"}, sys.stdout)
+            sys.stdout.flush()
             return 0
 
         payload = json.loads(raw_input_data)
@@ -829,6 +948,7 @@ def main(argv: list[str] | None = None) -> int:
         est_saved = 0
         est_baseline = 0
         is_measured = False
+        file_key = ""
 
         if tool_name == "run_command":
             cmd_line = tool_args.get("CommandLine", "") if isinstance(tool_args, dict) else ""
@@ -841,16 +961,25 @@ def main(argv: list[str] | None = None) -> int:
                 est_baseline = int(est_saved * 1.25)
         elif tool_name in ("read_file", "view_file"):
             response, event_kind, est_saved = process_read_file(tool_args, cwd)
-            is_measured = event_kind == "read_bounded"
+            # Only direct rewrite interventions are truly measured; caller-supplied bounded reads are counterfactuals
+            is_measured = event_kind == "read_rewritten"
             if est_saved > 0 and isinstance(tool_args, dict):
-                raw_p = tool_args.get("Path") or tool_args.get("path") or tool_args.get("AbsolutePath") or ""
+                raw_p = (
+                    tool_args.get("Path")
+                    or tool_args.get("path")
+                    or tool_args.get("AbsolutePath")
+                    or tool_args.get("file_path")
+                    or ""
+                )
                 if raw_p:
                     tp = Path(str(raw_p).strip().strip("\"'"))
                     if not tp.is_absolute() and cwd:
                         tp = Path(cwd) / tp
+                    if _agy_telemetry is not None:
+                        file_key = _agy_telemetry.make_file_dedup_key(conv_id, tp)
                     if tp.is_file():
                         try:
-                            est_baseline = max(est_saved, int(tp.stat().st_size / 3.7))
+                            est_baseline = max(est_saved, estimate_tokens_from_bytes(tp.stat().st_size))
                         except OSError:
                             est_baseline = est_saved
         else:
@@ -859,9 +988,13 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         sys.stderr.write(f"[noise_sanitizer error] {exc}\n")
         json.dump({"decision": "allow"}, sys.stdout)
+        sys.stdout.flush()
         return 0
 
-    # Isolated telemetry recording: metric errors MUST NEVER disable the guard decision
+    # Emit and flush the decision BEFORE recording O(1) telemetry so the agent never waits on disk I/O
+    json.dump(response, sys.stdout, indent=2, ensure_ascii=True)
+    sys.stdout.flush()
+
     if event_kind and _agy_telemetry is not None and conv_id != "doctor-selftest":
         try:
             _agy_telemetry.record_guard_event(
@@ -870,12 +1003,12 @@ def main(argv: list[str] | None = None) -> int:
                 tokens_saved=est_saved,
                 baseline_tokens=est_baseline,
                 measured=is_measured,
-                real_conversation=bool(conv_id and conv_id != "doctor-selftest"),
+                real_conversation=_is_verified_client_session(conv_id, workspace_paths),
+                file_key=file_key or None,
             )
         except Exception as exc:
             sys.stderr.write(f"[noise_sanitizer telemetry warning] {exc}\n")
 
-    json.dump(response, sys.stdout, indent=2, ensure_ascii=True)
     return 0
 
 

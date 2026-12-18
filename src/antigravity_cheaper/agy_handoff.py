@@ -147,7 +147,7 @@ def prepare_handoff(
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Deterministic local handoff router and circuit breaker.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -164,7 +164,7 @@ def main() -> int:
     prep_parser.add_argument("--root", type=str, default=None, help="Optional root security boundary")
     prep_parser.add_argument("--out", "-o", type=str, default=None, help="Output JSON path (default stdout)")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.command == "prepare":
         try:

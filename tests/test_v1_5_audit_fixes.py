@@ -130,8 +130,10 @@ class TestV15AuditFixes(unittest.TestCase):
         summary = agy_telemetry.get_savings_summary(self.tel_path)
         self.assertEqual(summary["guard"]["events_total"], 50)
         self.assertEqual(summary["guard"]["real_conversation_events"], 50)
-        self.assertEqual(summary["measured_tokens_saved"], 5000)
-        self.assertEqual(summary["estimated_tokens_saved"], 0)
+        # Bounded slices are now honestly classified as counterfactual estimates, not direct measured
+        self.assertEqual(summary["sliced_tokens_avoided"], 5000)
+        self.assertEqual(summary["measured_tokens_saved"], 0)
+        self.assertEqual(summary["estimated_tokens_saved"], 5000)
 
     def test_c4_mcp_selftest_and_doctor_do_not_pollute_telemetry(self):
         agy_telemetry.reset_telemetry(self.tel_path)
@@ -227,7 +229,7 @@ class TestV15AuditFixes(unittest.TestCase):
         dec_rw, kind_rw, saved_rw = noise_sanitizer.process_read_file({"Path": str(huge)}, str(self.root))
         self.assertEqual(dec_rw["decision"], "allow")
         self.assertEqual(dec_rw["overwrite"], {"StartLine": 1, "EndLine": 120})
-        self.assertEqual(kind_rw, "read_bounded")
+        self.assertEqual(kind_rw, "read_rewritten")
         self.assertGreater(saved_rw, 200)
 
         # Real .agents/rules/ file IS exempt

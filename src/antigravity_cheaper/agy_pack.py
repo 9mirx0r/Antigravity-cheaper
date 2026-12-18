@@ -314,7 +314,7 @@ def expand_pack(
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Token Guard Pack & Expand - Context bounded view and verified line range expansion"
     )
@@ -339,7 +339,7 @@ def main() -> int:
     p_expand.add_argument("--out", "-o", help="Output file path (default stdout)")
     p_expand.add_argument("--json", action="store_true", help="Output JSON instead of formatted text")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not args.command:
         parser.print_help()

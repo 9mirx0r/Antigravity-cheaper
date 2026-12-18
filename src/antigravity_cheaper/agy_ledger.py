@@ -16,7 +16,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .agy_pricing import MODEL_PRICING_PER_MILLION, get_model_rates  # noqa: F401
+from .agy_pricing import (
+    MODEL_PRICING_PER_MILLION,  # noqa: F401
+    get_model_rates,
+    get_public_api_rates,
+    is_subscription_only_model,
+)
 
 DEFAULT_LEDGER_PATH = Path(".local/ledger.jsonl")
 
@@ -54,9 +59,31 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def calculate_record_cost_optional(record: dict[str, Any]) -> float | None:
+    """Calculate USD cost using official public API rates, or return None for subscription-only models."""
+    model_name = str(record.get("model", ""))
+    rates = get_public_api_rates(model_name)
+    if rates is None:
+        return None
+    rate_uncached, rate_cached, rate_output = rates
+
+    input_tokens = _safe_int(record.get("input_tokens", 0))
+    cached_tokens = _safe_int(record.get("cached_input_tokens", 0))
+    output_tokens = _safe_int(record.get("output_tokens", 0))
+
+    return (
+        (input_tokens / 1_000_000.0) * rate_uncached
+        + (cached_tokens / 1_000_000.0) * rate_cached
+        + (output_tokens / 1_000_000.0) * rate_output
+    )
+
+
 def calculate_record_cost(record: dict[str, Any]) -> float:
-    """Calculate the estimated USD cost of a single telemetry record using official reference rates."""
-    rates = get_model_rates(str(record.get("model", "default")))
+    """Calculate estimated USD cost (returns 0.0 for subscription-only models without public API tariffs)."""
+    model_name = str(record.get("model", "default"))
+    if is_subscription_only_model(model_name):
+        return 0.0
+    rates = get_model_rates(model_name)
     rate_uncached, rate_cached, rate_output = rates
 
     input_tokens = _safe_int(record.get("input_tokens", 0))
