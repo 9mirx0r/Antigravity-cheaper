@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__, agy_cache_advisor, agy_ledger, agy_pricing, agy_telemetry
+from . import __version__, agy_audit, agy_cache_advisor, agy_ledger, agy_pricing, agy_telemetry
 from .agy_repomap import DEFAULT_IGNORES
 
 SOURCE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".cs"}
@@ -103,6 +103,43 @@ def collect_stats(root_dir: Path) -> dict[str, Any]:
     # 6. Live MCP Token Savings Telemetry
     mcp_savings = agy_telemetry.get_savings_summary()
 
+    # 7. Fast static Startup Prefix & MCP Overhead Audit (0 subprocesses, ~30 ms)
+    try:
+        raw_audit = agy_audit.run_prefix_audit(root_dir, probe_mcp=False, record_snapshot=False)
+        asum = raw_audit["summary"]
+        prefix_audit = {
+            "status": raw_audit["status"],
+            "startup_prefix_tokens": int(asum["startup_prefix_tokens"]),
+            "warn_threshold_tokens": int(raw_audit["warn_threshold_tokens"]),
+            "exceeds_warn_threshold": bool(raw_audit["exceeds_warn_threshold"]),
+            "skills_count": int(asum["skills_count"]),
+            "skills_index_tokens": int(asum["skills_index_tokens"]),
+            "rules_count": int(asum["rules_count"]),
+            "rules_tokens": int(asum["rules_tokens"]),
+            "mcp_servers_active": int(asum["mcp_servers_active"]),
+            "duplicate_skills_count": int(asum["duplicate_skills_count"]),
+            "findings_count": len(raw_audit.get("findings") or []),
+            "top_skills": [
+                {"name": sk["name"], "tokens": int(sk["index_tokens"])}
+                for sk in (raw_audit.get("skills", {}).get("top_heavy") or [])[:5]
+            ],
+        }
+    except Exception:
+        prefix_audit = {
+            "status": "LEAN",
+            "startup_prefix_tokens": 0,
+            "warn_threshold_tokens": agy_audit.DEFAULT_WARN_PREFIX_TOKENS,
+            "exceeds_warn_threshold": False,
+            "skills_count": 0,
+            "skills_index_tokens": 0,
+            "rules_count": 0,
+            "rules_tokens": 0,
+            "mcp_servers_active": 0,
+            "duplicate_skills_count": 0,
+            "findings_count": 0,
+            "top_skills": [],
+        }
+
     return {
         "version": __version__,
         "root": str(root_dir),
@@ -121,6 +158,7 @@ def collect_stats(root_dir: Path) -> dict[str, Any]:
             "summary": ledger_summary,
         },
         "mcp_savings": mcp_savings,
+        "prefix_audit": prefix_audit,
     }
 
 
@@ -158,6 +196,15 @@ def format_dashboard(stats: dict[str, Any]) -> str:
 
     c_status = "[ELIGIBLE] 90% discount" if cache["is_eligible"] else "[BELOW 2,048t THRESHOLD]"
     lines.append(f"  Gemini Caching:   {c_status} (Prefix: {cache['total_prefix_tokens']:,} tokens)")
+
+    pa = stats.get("prefix_audit") or {}
+    if pa:
+        pa_tok = int(pa.get("startup_prefix_tokens", 0))
+        pa_tag = f"[{pa.get('status', 'LEAN')}]"
+        lines.append(
+            f"  Startup Prefix:   {pa_tag} ~{pa_tok:,} tok/turn "
+            f"({pa.get('skills_count', 0)} skills, {pa.get('rules_count', 0)} rules, {pa.get('mcp_servers_active', 0)} MCPs)"
+        )
 
     # Ledger
     led = stats["ledger"]
@@ -238,8 +285,22 @@ def format_dashboard(stats: dict[str, Any]) -> str:
     else:
         lines.append("  Live MCP Savings: [READY] Counts live automatically on your next file read or command")
 
+    recent = (mcp.get("recent_events") or [])[:5]
+    if recent:
+        lines.append("-" * 66)
+        lines.append("  Recent Activity (What Token Guard Just Did):")
+        for ev in recent:
+            kind = str(ev.get("kind") or "")
+            tgt = str(ev.get("target") or ev.get("project") or "-")
+            b_tok = int(ev.get("baseline") or 0)
+            d_tok = int(ev.get("delivered") or 0)
+            age = str(ev.get("age") or "")
+            tok_part = f"{b_tok:,} -> {d_tok:,} tok" if b_tok > 0 else "checked"
+            lines.append(f"    - {kind:<16} {tgt:<26} {tok_part:<18} ({age})")
+
     lines.append("=" * 66)
     lines.append("  Quick Actions:")
+    lines.append("    agyc audit                      | Inspect per-message startup prefix & MCP weight")
     lines.append("    agyc ui                         | Launch interactive dashboard & setup wizard")
     lines.append("    agyc stats --reset              | Reset saved token counters cleanly to zero")
     lines.append("    agyc doctor                     | Verify 100% live Antigravity readiness")

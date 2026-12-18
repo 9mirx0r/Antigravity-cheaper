@@ -949,12 +949,25 @@ def main(argv: list[str] | None = None) -> int:
         est_baseline = 0
         is_measured = False
         file_key = ""
+        target_label = ""
 
         if tool_name == "run_command":
             cmd_line = tool_args.get("CommandLine", "") if isinstance(tool_args, dict) else ""
             response = process_command(cmd_line, cwd)
             event_kind, est_saved = _classify_command_event(cmd_line, cwd, response)
             is_measured = False
+            # Non-PII verb label only (never secrets, args, or full paths)
+            cmd_parts = [p for p in cmd_line.strip().split() if p and not p.startswith("$")]
+            if cmd_parts:
+                verb = Path(cmd_parts[0].strip("\"'")).name
+                if verb.lower() in ("git", "npm", "cargo", "go", "uv", "poetry", "pipenv", "make", "gh") and len(cmd_parts) > 1:
+                    sub = cmd_parts[1].strip("\"'")
+                    if re.fullmatch(r"[A-Za-z0-9_-]{1,20}", sub):
+                        target_label = f"{verb} {sub}"
+                    else:
+                        target_label = verb
+                else:
+                    target_label = verb
             if event_kind == "cmd_blocked":
                 est_baseline = est_saved
             elif event_kind == "cmd_sanitized":
@@ -963,7 +976,7 @@ def main(argv: list[str] | None = None) -> int:
             response, event_kind, est_saved = process_read_file(tool_args, cwd)
             # Only direct rewrite interventions are truly measured; caller-supplied bounded reads are counterfactuals
             is_measured = event_kind == "read_rewritten"
-            if est_saved > 0 and isinstance(tool_args, dict):
+            if isinstance(tool_args, dict):
                 raw_p = (
                     tool_args.get("Path")
                     or tool_args.get("path")
@@ -975,13 +988,21 @@ def main(argv: list[str] | None = None) -> int:
                     tp = Path(str(raw_p).strip().strip("\"'"))
                     if not tp.is_absolute() and cwd:
                         tp = Path(cwd) / tp
-                    if _agy_telemetry is not None:
-                        file_key = _agy_telemetry.make_file_dedup_key(conv_id, tp)
-                    if tp.is_file():
-                        try:
-                            est_baseline = max(est_saved, estimate_tokens_from_bytes(tp.stat().st_size))
-                        except OSError:
-                            est_baseline = est_saved
+                    sl = _parse_optional_int(
+                        tool_args.get("StartLine") if tool_args.get("StartLine") is not None else tool_args.get("start_line")
+                    )
+                    el = _parse_optional_int(
+                        tool_args.get("EndLine") if tool_args.get("EndLine") is not None else tool_args.get("end_line")
+                    )
+                    target_label = f"{tp.name} (L{sl or 1}-{el})" if el is not None else tp.name
+                    if est_saved > 0:
+                        if _agy_telemetry is not None:
+                            file_key = _agy_telemetry.make_file_dedup_key(conv_id, tp)
+                        if tp.is_file():
+                            try:
+                                est_baseline = max(est_saved, estimate_tokens_from_bytes(tp.stat().st_size))
+                            except OSError:
+                                est_baseline = est_saved
         else:
             response = {"decision": "allow"}
 
@@ -1005,6 +1026,7 @@ def main(argv: list[str] | None = None) -> int:
                 measured=is_measured,
                 real_conversation=_is_verified_client_session(conv_id, workspace_paths),
                 file_key=file_key or None,
+                target=target_label or None,
             )
         except Exception as exc:
             sys.stderr.write(f"[noise_sanitizer telemetry warning] {exc}\n")

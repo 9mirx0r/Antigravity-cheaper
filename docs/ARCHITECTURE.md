@@ -1,4 +1,4 @@
-# Technical Architecture (`v1.6.0`)
+# Technical Architecture (`v1.7.0`)
 
 How **Antigravity-Cheaper** works internally, what runs on every tool call, and what stays optional.
 
@@ -55,7 +55,8 @@ Implements JSON-RPC 2.0 over `stdio` (`2024-11-05` to `2025-11-25`):
 
 ## 4. Telemetry, Pricing & Safe Updates
 
-- **`agy_telemetry.py`**: O(1) append-only JSONL journal (`mcp_savings_events.jsonl`) under cross-platform advisory file locks (`msvcrt.locking` / `fcntl.flock`, tracking `unlocked_writes` if the 5s timeout triggers). Automatically compacts the journal into `mcp_savings.json` (`journal_offset = 0`) when the journal hits 2 MB or 2,000 replayed lines. Separates **Direct Measured** interventions (`read_rewritten`) from **Counterfactual Estimates** (`read_bounded` deduplicated per conversation+file, MCP lookups, and shell guards).
+- **`agy_telemetry.py`**: O(1) append-only JSONL journal (`mcp_savings_events.jsonl`) under cross-platform advisory file locks (`msvcrt.locking` / `fcntl.flock`, tracking `unlocked_writes` if the 5s timeout triggers). Automatically compacts the journal into `mcp_savings.json` (`journal_offset = 0`) when the journal hits 2 MB or 2,000 replayed lines. Separates **Direct Measured** interventions (`read_rewritten`) from **Counterfactual Estimates** (`read_bounded` deduplicated per conversation+file, MCP lookups, and shell guards) and maintains a non-PII 12-item `recent_events` activity ring buffer (basenames and command verbs only).
+- **`agy_audit.py`**: Read-only Startup Context Overhead & Prefix Hygiene auditor (`agyc audit`). Measures exact on-disk token cost of installed `<skills>` YAML frontmatter and active global/plugin/workspace rules (`<24 KB` cap, duplicate detection, volatile timestamp checks, prefix fingerprint drift), lists all configured MCP servers with stale binary detection, and offers an opt-in `--probe-mcp` stdio `tools/list` probe (strict 3s timeout, `shell=False`) to measure exact model-visible vs app-only JSON schema tokens.
 - **`agy_pricing.py`**: Single source of truth for dated official Gemini Developer API paid-tier schedules (`gemini-3.8-flash`, `gemini-4-argon`, `gemini-3.6-flash`, `gemini-3.1-pro`, `gemini-2.5-*`, verified 2026-12-18). Returns `None` from `get_public_api_rates()` for subscription-only models without published per-token tariffs (**Gemini 4 Neon**, **Carbon**, **Hydrogen**, **Orchestrator**). Includes list-aware Python 3.10 TOML fallback and `settings.toml` persistence.
 - **`agy_update.py`**: Opt-in release checker (24h cache + `ETag` 304, strict HTTPS allowlist `api.github.com` / `github.com` / `objects.githubusercontent.com`, fallback `git ls-remote`). Resolves exact 40-char commit SHAs for stable `vX.Y.Z` tags, backs up the plugin outside `plugins/`, executes installer argv lists (`shell=False`), syncs the plugin with the new binary (`--sync-plugin-only`, protecting customized files via `.agyc-manifest.json`), runs `agyc doctor --json`, and rolls back automatically on any FAIL.
 - **Optional local helpers**: `agy_memory.py`, `agy_ledger.py`, `agy_prefix_lock.py`, `agy_cache_advisor.py`, `agy_capsule.py`, `agy_handoff.py`, and `agy_pipeline.py`.

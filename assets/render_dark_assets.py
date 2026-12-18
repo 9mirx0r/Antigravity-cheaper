@@ -267,7 +267,7 @@ h1 {{
     <div class="pill-card"><div class="pill-k">Runtime</div><div class="pill-v sage">100% Python stdlib</div></div>
     <div class="pill-card"><div class="pill-k">PreToolUse Guard</div><div class="pill-v clay">O(1) · Segment-Safe</div></div>
     <div class="pill-card"><div class="pill-k">Polyglot AST</div><div class="pill-v sky">Py · JS/TS · Go · Rust · C#</div></div>
-    <div class="pill-card"><div class="pill-k">Updates &amp; Rollback</div><div class="pill-v">agyc update (SHA-pinned)</div></div>
+    <div class="pill-card"><div class="pill-k">Prefix &amp; MCP Audit</div><div class="pill-v">agyc audit (--probe-mcp)</div></div>
   </div>
 </div>
 </body></html>"""
@@ -276,13 +276,25 @@ h1 {{
 
 
 def build_dashboard_preview(browser: Path, logo_svg: str) -> None:
-    """Render the real v1.5.0 Token Guard MCP App with 100% sanitized demo project names."""
+    """Render the real v1.7.0 Token Guard MCP App with 100% sanitized demo project names."""
     now = datetime.now(timezone.utc).isoformat()
     demo_structured = {
         "root": "workspace/core-engine",
         "source_code": {"total_files": 48},
         "memory": {"count": 12},
         "cache": {"total_prefix_tokens": 3180},
+        "prefix_audit": {
+            "status": "LEAN",
+            "startup_prefix_tokens": 2140,
+            "warn_threshold_tokens": 4000,
+            "exceeds_warn_threshold": False,
+            "skills_count": 12,
+            "skills_index_tokens": 1120,
+            "rules_count": 2,
+            "rules_tokens": 1020,
+            "mcp_servers_active": 1,
+            "duplicate_skills_count": 0,
+        },
         "mcp_savings": {
             "calls_total": 34,
             "calls_by_tool": {
@@ -303,6 +315,11 @@ def build_dashboard_preview(browser: Path, logo_svg: str) -> None:
             "estimated_usd_saved_flash": 1.03,
             "last_activity_ago": "2m ago",
             "real_conversation_events": 1482,
+            "recent_events": [
+                {"kind": "read_bounded", "target": "engine.py (L40-140)", "baseline": 8420, "delivered": 790, "age": "18s ago"},
+                {"kind": "cmd_sanitized", "target": "pytest", "baseline": 3125, "delivered": 625, "age": "1m ago"},
+                {"kind": "mcp:get_file_skeleton", "target": "router.ts", "baseline": 4180, "delivered": 540, "age": "2m ago"},
+            ],
             "guard": {
                 "events_total": 1482,
                 "real_conversation_events": 1482,
@@ -569,8 +586,8 @@ body {{
       <div class="node-desc">Offline HTML panel with embedded Atkinson Hyperlegible Next, session-nonce reset &amp; opt-in update guard, and safe Windows fallback.</div>
     </div>
     <div class="node">
-      <div class="node-title"><span>Doctor &amp; TUI Pro</span><span class="mono" style="color:var(--text-muted)">agyc doctor / ui</span></div>
-      <div class="node-desc">Tests real stdio handshake and real exit-code=3 hook preservation in isolated temp dirs without polluting stats.</div>
+      <div class="node-title"><span>Audit, Doctor &amp; TUI Pro</span><span class="mono" style="color:var(--text-muted)">agyc audit / doctor / ui</span></div>
+      <div class="node-desc">Audits startup prefix tax (skills, rules, opt-in stdio MCP schemas), verifies real exit-code=3 hooks, and tracks live activity.</div>
     </div>
   </div>
 </div>

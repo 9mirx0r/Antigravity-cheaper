@@ -360,6 +360,7 @@ def build_textual_app(root_dir: Path):
                         yield Button("Inspect AST Skeleton", id="btn-lab-ast", variant="primary")
                         yield Button("Generate PageRank Map", id="btn-lab-map", variant="success")
                         yield Button("Simulate PreToolUse Hook", id="btn-lab-hook", variant="warning")
+                        yield Button("Audit Prefix & MCPs", id="btn-lab-audit", variant="default")
                     yield RichLog(id="lab-output", highlight=True, markup=False)
 
             yield Footer()
@@ -466,6 +467,14 @@ def build_textual_app(root_dir: Path):
                 f"{src.get('total_files', 0):,} modules",
                 f"Py/JS/TS/Go/Rust/C# | Static prefix: {cache.get('total_prefix_tokens', 0):,} tok",
             )
+            pa = stats.get("prefix_audit") or {}
+            if pa:
+                table.add_row(
+                    "Startup Prefix Overhead",
+                    f"~{int(pa.get('startup_prefix_tokens', 0)):,} tok/turn",
+                    f"{pa.get('skills_count', 0)} skills · {pa.get('rules_count', 0)} rules · "
+                    f"{pa.get('mcp_servers_active', 0)} MCPs [{pa.get('status', 'LEAN')}] — run `agyc audit`",
+                )
 
             try:
                 upd = agy_update.get_cached_update_status()
@@ -678,6 +687,8 @@ def build_textual_app(root_dir: Path):
                 self._run_lab_map()
             elif bid == "btn-lab-hook":
                 self._run_lab_hook()
+            elif bid == "btn-lab-audit":
+                self._run_lab_audit()
 
         def _run_lab_ast(self) -> None:
             raw_val = self.query_one("#lab-input", Input).value.strip()
@@ -710,6 +721,15 @@ def build_textual_app(root_dir: Path):
             rmap = graph.render_map(budget_tokens=1000)
             out.write(f"=== PAGERANK REPOMAP ({len(graph.files)} indexed files, ~{agy_repomap.estimate_tokens(rmap)} tok) ===\n")
             out.write(rmap)
+            out.scroll_home(animate=False)
+
+        def _run_lab_audit(self) -> None:
+            from . import agy_audit
+
+            out = self.query_one("#lab-output", RichLog)
+            out.clear()
+            report = agy_audit.run_prefix_audit(self.workspace_root, probe_mcp=False, record_snapshot=False)
+            out.write(agy_audit.format_audit_report(report))
             out.scroll_home(animate=False)
 
         def _run_lab_hook(self) -> None:

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Antigravity-Cheaper v1.6.0 Banner" width="100%">
+  <img src="assets/banner.png" alt="Antigravity-Cheaper v1.7.0 Banner" width="100%">
 </p>
 
 <p align="center">
@@ -20,7 +20,8 @@ Long coding and debugging sessions in Google Antigravity burn through **Gemini 4
 
 - **O(1) 24/7 `PreToolUse` guard (`agy-sanitize`)**: Intercepts `read_file` and `run_command` before they run. Full-file reads over 250 lines without `StartLine`/`EndLine` are blocked (or auto-bounded in `rewrite` mode). Raw `cat`/`type`/`Get-Content` dumps on large files are blocked (while allowing redirections like `cat big.log > copy.log` and catching `grep -v` non-paging), unpaged `git log` gets bounded strictly on the matched segment without touching commit messages, and verbose test runs (`pytest -v`, `poetry run pytest`, `jest -w 4`, `npm test`, `cargo test`, `go test`, `make test`) are tailed while saving full output to `.gemini/scratch/test_output.log` (with its own `.gitignore`) and preserving exit codes without closing persistent shells.
 - **Cached stdio MCP server (`agy-mcp-server`)**: Exposes `get_repo_map`, `get_file_skeleton`, `get_symbol_subgraph`, and `get_bounded_slice` so the agent checks layout and signatures before opening full files.
-- **Token Guard dashboard (`open_token_dashboard`)**: An offline MCP App inside Antigravity separating **direct measured interventions** (`read_guard_mode="rewrite"`) from **deduplicated counterfactual estimates** (bounded reads capped at 1× file size per conversation, plus MCP maps and shell guards), with a session-nonce guard on `reset_token_dashboard`.
+- **Token Guard dashboard (`open_token_dashboard`)**: An offline MCP App inside Antigravity separating **direct measured interventions** (`read_guard_mode="rewrite"`) from **deduplicated counterfactual estimates**, with a **Live Recent Activity feed** showing each sliced file or trimmed command (`before → after` tokens), a discreet startup-prefix alert when your setup exceeds `4,000 tok/turn`, and session-nonce protection on reset/update controls.
+- **Startup Prefix & MCP Overhead Auditor (`agyc audit`)**: Measures the exact fixed tokens injected on every message before you even type (your `<skills>` index + active rules + MCP server configs, plus opt-in `--probe-mcp` live stdio schema sizing), detects duplicate skills/rules/MCPs and prefix drift, and reminds you of KV cache hygiene rules.
 - **Safe pinned-SHA updates (`agyc update`)**: Checks GitHub Releases on demand (or daily if you opt in), pins upgrades to the release tag's exact commit SHA, syncs the native plugin while backing up user-edited files, runs `agyc doctor`, and rolls back automatically if Doctor fails.
 
 ---
@@ -30,8 +31,8 @@ Long coding and debugging sessions in Google Antigravity burn through **Gemini 4
 Requires Python 3.10+ and [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
-# 1. Install pinned to v1.6.0 (includes optional Textual TUI)
-uv tool install "antigravity-cheaper[tui] @ git+https://github.com/9mirx0r/Antigravity-cheaper.git@v1.6.0"
+# 1. Install pinned to v1.7.0 (includes optional Textual TUI)
+uv tool install "antigravity-cheaper[tui] @ git+https://github.com/9mirx0r/Antigravity-cheaper.git@v1.7.0"
 
 # 2. Install the native Antigravity plugin and run live diagnostics
 agyc install
@@ -40,7 +41,7 @@ agyc install
 Prefer zero third-party packages even for the terminal UI? Drop `[tui]`:
 
 ```bash
-uv tool install "antigravity-cheaper @ git+https://github.com/9mirx0r/Antigravity-cheaper.git@v1.6.0"
+uv tool install "antigravity-cheaper @ git+https://github.com/9mirx0r/Antigravity-cheaper.git@v1.7.0"
 agyc install
 ```
 
@@ -48,10 +49,10 @@ agyc install
 
 ### Updating & Rollback
 
-If you are upgrading from **`v1.5.0` or earlier**, run one final manual upgrade to bring in `agyc update`:
+If you are already on **`v1.6.0`**, just run `agyc update`. If you are upgrading from **`v1.5.0` or earlier**, run one final manual upgrade:
 
 ```bash
-uv tool install --reinstall "antigravity-cheaper[tui] @ git+https://github.com/9mirx0r/Antigravity-cheaper.git@v1.6.0"
+uv tool install --reinstall "antigravity-cheaper[tui] @ git+https://github.com/9mirx0r/Antigravity-cheaper.git@v1.7.0"
 agyc install
 ```
 
@@ -76,6 +77,9 @@ cat_guard_bytes = 2048
 git_log_limit = 15          # env: AGY_GIT_LOG_LIMIT
 test_tail_lines = 35
 extra_exempt_paths = ["docs/generated"]
+
+[audit]
+warn_prefix_tokens = 4000   # Dashboard notice threshold (env: AGY_PREFIX_WARN_TOKENS)
 ```
 
 **Single-repo install instead of global plugin:**
@@ -104,22 +108,24 @@ uv tool install --force ".[tui]"
 ## Token Guard Dashboard
 
 <p align="center">
-  <img src="assets/token_guard_dashboard.png" alt="Token Guard v1.6.0 MCP App Dashboard" width="100%">
+  <img src="assets/token_guard_dashboard.png" alt="Token Guard v1.7.0 MCP App Dashboard" width="100%">
 </p>
 
 The dashboard renders inside Antigravity as an offline MCP App (`ui://antigravity-cheaper/dashboard.html`). It ships with **Atkinson Hyperlegible Next** (SIL OFL 1.1) embedded as an inline WOFF2 font, makes zero network calls, and adapts to dark and light themes.
 
 How the numbers and controls work:
 - **Direct Measured vs. Counterfactual Estimates**: Only direct hook interventions (such as `read_guard_mode = "rewrite"` bounding an unbounded dump) are counted as **Measured**. Bounded `read_file` slices (`StartLine`/`EndLine`) are counterfactual estimates deduplicated at most **1× per file per conversation** so paging one file in 10 chunks never inflates the counter 9×.
+- **Live Recent Activity Feed**: Shows the latest guarded actions right below the summary (`Sliced`, `Auto-Bounded`, `Trimmed Cmd`, `get_file_skeleton`) with non-PII file basenames or command verbs, exact `baseline → delivered` tokens, and relative age so you can see exactly what Token Guard just did.
+- **Per-Message Startup Prefix Notice**: If your installed `<skills>` index + active rules exceed `4,000 tok/turn`, a single discreet banner appears with a **Copy `agyc audit`** button; lean setups stay completely clutter-free. *(Antigravity's native 5-hour and weekly quota bars are not exposed to local plugins, so Token Guard never fakes a server-side quota meter.)*
 - **Session-nonce reset protection**: `reset_token_dashboard` requires a per-session random nonce injected exclusively into the dashboard HTML view, so the model cannot wipe your stats even if a host ignores `_meta.ui.visibility`.
-- **Safe update banner (Option B)**: When a newer release is cached, the dashboard shows release highlights and a **"Copy `agyc update`"** button by default (always used on Windows where running `.exe` binaries are locked). On macOS/Linux, opting in from your terminal via `agyc update --enable-button` unlocks an **Update Now** button protected by the session nonce, `allow_dashboard_button` in `settings.toml`, exact cached-version matching, and a detached updater job polled via `get_update_status`.
+- **Safe update banner (Option B)**: When a newer release is cached, the dashboard shows release highlights and a **"Copy agyc update"** button by default (always used on Windows where running `.exe` binaries are locked). On macOS/Linux, opting in from your terminal via `agyc update --enable-button` unlocks an **Update Now** button protected by the session nonce, `allow_dashboard_button` in `settings.toml`, exact cached-version matching, and a detached updater job polled via `get_update_status`.
 
 ---
 
 ## How It Works
 
 <p align="center">
-  <img src="assets/architecture.png" alt="Antigravity-Cheaper v1.6.0 Architecture" width="100%">
+  <img src="assets/architecture.png" alt="Antigravity-Cheaper v1.7.0 Architecture" width="100%">
 </p>
 
 ### Core vs. Optional Components
@@ -132,7 +138,7 @@ How the numbers and controls work:
 | **Core** | `agy_repomap.py` (`agy-repomap`) | Builds a symbol graph via `git ls-files` (respecting nested `.gitignore` rules) and ranks files with Personalized PageRank (`d = 0.85`) within a token budget. |
 | **Core** | `agy_pack.py` (`agy-pack`) | Extracts matching lines, failure patterns, and surrounding context from large logs with SHA-256 checksums for verified range expansion. |
 | **Core** | `agy_telemetry.py`, `agy_pricing.py` | Locked O(1) append-only JSONL journal with automatic 2 MB snapshot compaction, deduplicated sliced-read counterfactuals, and dated official Gemini API rates (`None` for subscription-only Neon/Carbon/Hydrogen). |
-| **Core** | `agy_setup.py`, `agy_doctor.py`, `agy_update.py`, `agy_tui.py` | State-machine JSONC installer with rotating `.bak` + manifest user-edit protection, 7-check Doctor (including version parity & duplicate MCP detection), SHA-pinned updater with automatic rollback, and 4-tab terminal dashboard. |
+| **Core** | `agy_setup.py`, `agy_doctor.py`, `agy_audit.py`, `agy_update.py`, `agy_tui.py` | State-machine JSONC installer with rotating `.bak` + manifest user-edit protection, 7-check Doctor, Startup Prefix & MCP Overhead auditor (`--probe-mcp` opt-in), SHA-pinned updater with automatic rollback, and 4-tab terminal dashboard. |
 | **Optional** | `agy_memory.py`, `agy_ledger.py`, `agy_prefix_lock.py`, `agy_cache_advisor.py`, `agy_capsule.py`, `agy_handoff.py`, `agy_pipeline.py` | Local SQLite+FTS5 notes, manual JSONL cost tracking, workspace rule hash checks, and a 3-stage JSON checklist. Standalone local helpers. |
 
 ---
@@ -145,7 +151,7 @@ How the numbers and controls work:
 
 We keep **deterministic local payload tests** separate from **live-agent runs** and **synthetic simulations** so you can see where this plugin actually saves quota and where it does not.
 
-### 1. Direct Payload Measurements (`v1.6.0`, Deterministic)
+### 1. Direct Payload Measurements (`v1.7.0`, Deterministic)
 
 Reproducible locally via `uv run python benchmarks/run_efficiency_benchmark.py`. All MCP workloads include the full **1,092 tokens/turn** tool-schema overhead (conservatively counting every tool in `TOOLS_SCHEMA`, including app-only controls):
 
@@ -155,9 +161,9 @@ Reproducible locally via `uv run python benchmarks/run_efficiency_benchmark.py`.
 | **W2 · Polyglot AST Interfaces** (multiline TS/Go + Rust `'a`) | `2,705` | `1,009` | **-62.7%** | `agy_ast` across 4 language fixtures (0 body leaks) |
 | **W3 · 15,000-Line ANSI CI Log** (vs. full `1.38 MB` log) | `382,318` | `1,372` | **-99.6%** | `strip_ansi` + `agy_pack` + verified `expand` |
 | **W3b · 15,000-Line CI Log** (vs. `2,500`-line tail) | `63,852` | `1,372` | **-97.9%** | Isolates root `AssertionError` frame + context |
-| **W4 · Package Self-Audit** (`src/antigravity_cheaper/`) | `137,129` | `12,248` *(incl. schema tax)* | **-91.1%** | Map + 4 skeletons + targeted slice |
+| **W4 · Package Self-Audit** (`src/antigravity_cheaper/`) | `151,464` | `12,248` *(incl. schema tax)* | **-91.9%** | Map + 4 skeletons + targeted slice |
 
-Measured local latency: `get_repo_map` runs in **91.1 ms cold** and **8.9 ms warm** (10.3× cache hit speedup), 4-language AST elision takes **5.0 ms**, and packing a 15,000-line log takes **155.2 ms**.
+Measured local latency: `get_repo_map` runs in **84.0 ms cold** and **10.5 ms warm** (8.0× cache hit speedup), 4-language AST elision takes **6.0 ms**, and packing a 15,000-line log takes **151.1 ms**.
 
 ### 2. All 7 Recorded Live-Agent Runs (`benchmarks/data/`)
 
@@ -194,6 +200,8 @@ agyc uninstall                                                # Remove native pl
 agyc update --check                                           # Check GitHub Releases without modifying files
 agyc update                                                   # Upgrade to latest release SHA + sync + doctor
 agyc update --rollback                                        # Restore previous SHA and plugin backup
+agyc audit                                                    # Measure per-message startup prefix (skills, rules, MCPs)
+agyc audit --probe-mcp                                        # Opt-in live stdio tools/list schema measurement (3s cap)
 agyc ui                                                       # Launch 4-tab terminal dashboard
 agyc doctor                                                   # 7-check verifier (MCP, Hook exit=3, Version parity)
 agyc stats                                                    # Direct measured vs. counterfactual savings summary
@@ -219,7 +227,7 @@ agyc server --test                                            # Isolated self-te
 ## Development &amp; Tests
 
 ```bash
-uv run --group dev pytest -v          # 118+ tests across Python 3.10–3.14 & Windows
+uv run --group dev pytest -v          # 123 tests across Python 3.10–3.14 & Windows
 uv run --group dev ruff check src tests
 python tests/test_suite.py            # Zero-dependency stdlib unittest runner
 ```

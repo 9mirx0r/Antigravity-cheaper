@@ -552,6 +552,7 @@ def _execute_tool_core(
             estimate_tokens_from_bytes(raw_bytes),
             estimate_tokens(text_out),
             project_name=proj,
+            target=file_path.name,
         )
         return text_out, None, False
 
@@ -589,6 +590,7 @@ def _execute_tool_core(
                 estimate_tokens_from_bytes(total_chars),
                 estimate_tokens(text_out),
                 project_name=str(root_path),
+                target=resolved_target.name,
             )
             return text_out, None, False
         except Exception as e:

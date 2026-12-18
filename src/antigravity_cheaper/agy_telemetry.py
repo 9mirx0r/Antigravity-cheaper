@@ -40,6 +40,7 @@ from .agy_pricing import FLASH_INPUT_USD_PER_M, PRO_INPUT_USD_PER_M
 
 MAX_PROJECTS_TRACKED = 25
 MAX_DEDUP_ENTRIES = 512
+MAX_RECENT_EVENTS = 12
 JOURNAL_COMPACT_BYTES = 2 * 1024 * 1024  # 2 MB
 JOURNAL_COMPACT_LINES = 2_000
 
@@ -150,6 +151,7 @@ def _empty_guard_state() -> dict[str, Any]:
         "last_event_kind": None,
         "last_project": None,
         "projects_seen": {},
+        "recent_events": [],
     }
 
 
@@ -176,6 +178,50 @@ def _sanitize_project_name(project_name: str | None) -> str:
     if not name or name.lower() in {".", "..", "temp", "tmp"} or _TEMP_PROJECT_RE.match(name):
         return ""
     return name[:64]
+
+
+def _sanitize_target_label(target: str | None) -> str:
+    """Keep a short, non-PII target label (basename or command verb, never full paths or secrets)."""
+    if not target:
+        return ""
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(target)).strip()
+    if "\\" in cleaned or "/" in cleaned:
+        parts = cleaned.split(" ", 1)
+        base = Path(parts[0]).name
+        cleaned = f"{base} {parts[1]}" if len(parts) > 1 and parts[1].startswith("(L") else base
+    return cleaned[:48]
+
+
+def _push_recent_event(
+    guard: dict[str, Any],
+    *,
+    ts: str | None,
+    kind: str,
+    project: str,
+    target: str,
+    baseline: int,
+    delivered: int,
+    saved: int,
+    measured: bool,
+) -> None:
+    recent = guard.get("recent_events")
+    if not isinstance(recent, list):
+        recent = []
+        guard["recent_events"] = recent
+    recent.append(
+        {
+            "ts": ts or "",
+            "kind": kind,
+            "project": project,
+            "target": target,
+            "baseline": max(0, int(baseline)),
+            "delivered": max(0, int(delivered)),
+            "saved": max(0, int(saved)),
+            "measured": bool(measured),
+        }
+    )
+    if len(recent) > MAX_RECENT_EVENTS:
+        del recent[: len(recent) - MAX_RECENT_EVENTS]
 
 
 def make_file_dedup_key(conversation_id: str | None, file_path: str | Path | None) -> str:
@@ -236,7 +282,18 @@ def _apply_event(state: dict[str, Any], ev: dict[str, Any]) -> None:
         if ts:
             guard["last_event_utc"] = ts
         guard["last_event_kind"] = f"mcp:{tool_name}"
-        _bump_project(guard, ev.get("project"))
+        proj = _bump_project(guard, ev.get("project"))
+        _push_recent_event(
+            guard,
+            ts=ts,
+            kind=f"mcp:{tool_name}",
+            project=proj,
+            target=_sanitize_target_label(ev.get("target")),
+            baseline=b_tok,
+            delivered=r_tok,
+            saved=saved,
+            measured=False,
+        )
         return
 
     if etype == "guard":
@@ -317,7 +374,19 @@ def _apply_event(state: dict[str, Any], ev: dict[str, Any]) -> None:
             elif kind == "read_rewritten":
                 guard["large_reads_rewritten"] = int(guard.get("large_reads_rewritten", 0)) + 1
 
-        _bump_project(guard, ev.get("project"))
+        proj = _bump_project(guard, ev.get("project"))
+        delivered_tok = max(0, base - saved) if base > 0 else 0
+        _push_recent_event(
+            guard,
+            ts=ts,
+            kind=kind,
+            project=proj,
+            target=_sanitize_target_label(ev.get("target")),
+            baseline=base,
+            delivered=delivered_tok,
+            saved=saved,
+            measured=direct_measured,
+        )
 
 
 def _load_base_snapshot(target: Path) -> dict[str, Any]:
@@ -352,6 +421,10 @@ def _load_base_snapshot(target: Path) -> dict[str, Any]:
             guard_merged["projects_seen"] = {}
         if not _sanitize_project_name(guard_merged.get("last_project")):
             guard_merged["last_project"] = next(iter(guard_merged["projects_seen"]), None)
+        if not isinstance(guard_merged.get("recent_events"), list):
+            guard_merged["recent_events"] = []
+        else:
+            guard_merged["recent_events"] = guard_merged["recent_events"][-MAX_RECENT_EVENTS:]
         merged["guard"] = guard_merged
         return merged
     except Exception:
@@ -470,11 +543,12 @@ def record_mcp_call(
     cache_hit: bool | None = None,
     path: Path | None = None,
     project_name: str | None = None,
+    target: str | None = None,
     return_state: bool = False,
 ) -> dict[str, Any]:
     """Record a single MCP tool execution in O(1) without re-reading the journal."""
     now_iso = datetime.now(timezone.utc).isoformat()
-    ev = {
+    ev: dict[str, Any] = {
         "type": "mcp",
         "ts": now_iso,
         "tool": str(tool_name),
@@ -483,6 +557,9 @@ def record_mcp_call(
         "cache_hit": cache_hit,
         "project": _sanitize_project_name(project_name),
     }
+    clean_target = _sanitize_target_label(target)
+    if clean_target:
+        ev["target"] = clean_target
     _append_event(ev, path)
     return load_telemetry(path) if return_state else ev
 
@@ -496,6 +573,7 @@ def record_guard_event(
     measured: bool | None = None,
     real_conversation: bool = False,
     file_key: str | None = None,
+    target: str | None = None,
     return_state: bool = False,
 ) -> dict[str, Any]:
     """Record a 24/7 PreToolUse Guard event in O(1) without re-reading the journal."""
@@ -513,6 +591,9 @@ def record_guard_event(
     }
     if file_key:
         ev["file_key"] = file_key
+    clean_target = _sanitize_target_label(target)
+    if clean_target:
+        ev["target"] = clean_target
     _append_event(ev, path)
     return load_telemetry(path) if return_state else ev
 
@@ -591,6 +672,13 @@ def get_savings_summary(path: Path | None = None) -> dict[str, Any]:
     total_activity = int(guard.get("events_total", 0)) + int(state.get("calls_total", 0))
     guard_status = "ACTIVE" if total_activity > 0 else "READY"
 
+    raw_recent = guard.get("recent_events") if isinstance(guard.get("recent_events"), list) else []
+    recent_feed = [
+        {**ev, "age": format_relative_age(ev.get("ts"))}
+        for ev in reversed(raw_recent[-MAX_RECENT_EVENTS:])
+        if isinstance(ev, dict)
+    ]
+
     return {
         **state,
         "mcp_tokens_saved": mcp_saved,
@@ -615,5 +703,6 @@ def get_savings_summary(path: Path | None = None) -> dict[str, Any]:
         "real_conversation_events": real_conv_events,
         "last_real_conversation_ago": format_relative_age(guard.get("last_real_conversation_utc")),
         "last_activity_ago": format_relative_age(last_ts),
+        "recent_events": recent_feed,
         "telemetry_path": str(path or get_telemetry_path()),
     }

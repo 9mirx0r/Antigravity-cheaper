@@ -1,5 +1,5 @@
 {
-  "version": "1.6.0",
+  "version": "1.7.0",
   "methodology": {
     "token_estimator": "agy_repomap.estimate_tokens (~3.7 chars/token BPE code heuristic)",
     "mcp_schema_tax_tokens_per_turn": 1092,
@@ -45,13 +45,13 @@
       "delta_vs_capped_2500_pct": -97.9
     },
     "w4_self_audit_src": {
-      "description": "Production package src/antigravity_cheaper (22 Python modules)",
-      "baseline_chars": 507376,
-      "baseline_raw_tokens": 137129,
-      "cheaper_chars": 41276,
+      "description": "Production package src/antigravity_cheaper (23 Python modules)",
+      "baseline_chars": 560416,
+      "baseline_raw_tokens": 151464,
+      "cheaper_chars": 41277,
       "cheaper_raw_tokens": 11156,
       "cheaper_with_schema_tax_tokens": 12248,
-      "raw_token_delta_pct": -91.1
+      "raw_token_delta_pct": -91.9
     }
   },
   "session_20_turns": {
@@ -238,10 +238,10 @@
     ]
   },
   "runtime_latency_ms": {
-    "mcp_get_repo_map_cold_48_files_ms": 91.07,
-    "mcp_get_repo_map_warm_cached_ms": 8.85,
-    "mcp_cache_speedup_x": 10.3,
-    "ast_4_polyglot_files_ms": 4.96,
-    "pack_and_expand_15k_line_log_ms": 155.21
+    "mcp_get_repo_map_cold_48_files_ms": 83.98,
+    "mcp_get_repo_map_warm_cached_ms": 10.54,
+    "mcp_cache_speedup_x": 8.0,
+    "ast_4_polyglot_files_ms": 5.97,
+    "pack_and_expand_15k_line_log_ms": 151.08
   }
 }

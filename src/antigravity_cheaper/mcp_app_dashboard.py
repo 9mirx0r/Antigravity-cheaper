@@ -197,6 +197,35 @@ __EMBEDDED_FONT_CSS__
   .update-notes { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
   .update-btns { display: flex; gap: 8px; align-items: center; }
 
+  .prefix-banner {
+    display: none;
+    background: rgba(217, 155, 70, 0.09);
+    border: 1px solid rgba(217, 155, 70, 0.34);
+    border-radius: var(--radius-lg);
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .prefix-banner.visible { display: flex; }
+  .activity-drawer { margin-bottom: 12px; }
+  .activity-badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 6px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+  }
+  .activity-badge.sage { color: var(--accent-sage); background: var(--accent-sage-soft); border-color: transparent; }
+  .activity-badge.clay { color: var(--accent-clay); background: var(--accent-clay-soft); border-color: transparent; }
+  .activity-badge.sky { color: var(--accent-sky); background: var(--accent-sky-soft); border-color: transparent; }
+
   .status-banner {
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
@@ -390,7 +419,17 @@ __EMBEDDED_FONT_CSS__
     </div>
     <div class="update-btns">
       <button id="btn-apply-update" class="primary" type="button" style="display:none;">Update Now</button>
-      <button id="btn-copy-update" class="primary" type="button">Copy `agyc update`</button>
+      <button id="btn-copy-update" class="primary" type="button">Copy agyc update</button>
+    </div>
+  </div>
+
+  <div id="prefix-banner" class="prefix-banner" role="status">
+    <div class="update-copy">
+      <div id="prefix-title" class="update-title">High startup prefix overhead</div>
+      <div id="prefix-notes" class="update-notes">Run `agyc audit` to inspect installed skills, rules, and MCP schemas sent on every message.</div>
+    </div>
+    <div class="update-btns">
+      <button id="btn-copy-audit" type="button">Copy agyc audit</button>
     </div>
   </div>
 
@@ -466,10 +505,23 @@ __EMBEDDED_FONT_CSS__
     </div>
   </div>
 
-  <details>
-    <summary>Technical Details (Workspace Index, MCP Tools &amp; Methodology)</summary>
+  <details id="activity-details" class="activity-drawer">
+    <summary id="activity-summary">Recent Activity · Waiting for live tool calls</summary>
     <div class="details-body">
-      <div id="workspace-summary" class="mono">Loading workspace details...</div>
+      <table class="tools-table">
+        <thead><tr><th>Action</th><th>Target</th><th style="text-align:right;">Context</th><th style="text-align:right;">When</th></tr></thead>
+        <tbody id="activity-body">
+          <tr><td colspan="4" class="muted">No recent tool events recorded yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <details>
+    <summary>Technical Details (Startup Prefix, Workspace Index &amp; Methodology)</summary>
+    <div class="details-body">
+      <div id="prefix-summary" class="mono">Loading startup prefix overhead...</div>
+      <div id="workspace-summary" class="mono" style="margin-top:6px;">Loading workspace details...</div>
       <div id="byok-ref" class="mono" style="margin-top:6px;"></div>
       <table class="tools-table">
         <thead><tr><th>MCP Tool</th><th style="text-align:right;">Calls</th></tr></thead>
@@ -478,7 +530,7 @@ __EMBEDDED_FONT_CSS__
         </tbody>
       </table>
       <div class="footnote">
-        Antigravity's Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, and Orchestrator run on subscription quota / AI credits with no published per-token API tariff. Bounded-read savings are deduplicated counterfactuals (capped at 1× file size per conversation); direct auto-rewrites in rewrite mode are counted separately as measured interventions. Optional BYOK API reference rates verified __PRICING_DATE__ (ai.google.dev/gemini-api/docs/pricing). Typography: Atkinson Hyperlegible Next (SIL OFL 1.1).
+        Antigravity's native 5-hour and weekly quota bars stay inside the Antigravity UI and are not exposed to local plugins; Token Guard measures what is verifiable locally: your fixed per-message startup prefix (skills + rules + MCPs), live guarded actions, and context reductions. Bounded-read savings are deduplicated counterfactuals (capped at 1× file size per conversation); direct auto-rewrites in rewrite mode are counted separately as measured interventions. Optional BYOK API reference rates verified __PRICING_DATE__ (ai.google.dev/gemini-api/docs/pricing). Typography: Atkinson Hyperlegible Next (SIL OFL 1.1).
       </div>
     </div>
   </details>
@@ -681,6 +733,73 @@ __EMBEDDED_FONT_CSS__
     }
 
     const pTok = Number(cache.total_prefix_tokens || 0);
+    const pa = sc.prefix_audit || {};
+    const paTok = Number(pa.startup_prefix_tokens || 0);
+    const prefixBanner = document.getElementById("prefix-banner");
+    if (pa.exceeds_warn_threshold && paTok > 0) {
+      document.getElementById("prefix-title").textContent =
+        "Startup prefix is ~" + fmtNum(paTok) + " tok/turn before your first message";
+      document.getElementById("prefix-notes").textContent =
+        fmtNum(pa.skills_count || 0) + " skills (~" + fmtNum(pa.skills_index_tokens || 0) + " tok) · " +
+        fmtNum(pa.rules_count || 0) + " rules (~" + fmtNum(pa.rules_tokens || 0) + " tok) · " +
+        fmtNum(pa.mcp_servers_active || 0) + " MCPs" +
+        (pa.duplicate_skills_count ? " · " + fmtNum(pa.duplicate_skills_count) + " duplicate skill(s)" : "") +
+        " — run `agyc audit` to trim unused overhead.";
+      prefixBanner.classList.add("visible");
+    } else {
+      prefixBanner.classList.remove("visible");
+    }
+
+    document.getElementById("prefix-summary").textContent =
+      "Per-Message Startup Prefix: ~" + fmtNum(paTok) + " tok/turn (" +
+      fmtNum(pa.skills_count || 0) + " skills · " + fmtNum(pa.rules_count || 0) + " rules · " +
+      fmtNum(pa.mcp_servers_active || 0) + " MCPs · status: " + (pa.status || "LEAN") + ")";
+
+    const recent = Array.isArray(mcp.recent_events) ? mcp.recent_events : [];
+    const actSummary = document.getElementById("activity-summary");
+    const actBody = document.getElementById("activity-body");
+    const kindMeta = {
+      read_bounded: { label: "Sliced", cls: "sage" },
+      read_rewritten: { label: "Auto-Bounded", cls: "sage" },
+      read_guarded: { label: "Blocked Dump", cls: "clay" },
+      read_allow: { label: "Read OK", cls: "" },
+      cmd_sanitized: { label: "Trimmed Cmd", cls: "sky" },
+      cmd_truncated: { label: "Truncated", cls: "sage" },
+      cmd_blocked: { label: "Blocked Cmd", cls: "clay" },
+      cmd_allow: { label: "Cmd OK", cls: "" },
+    };
+    function formatKind(k) {
+      if (kindMeta[k]) return kindMeta[k];
+      if (String(k).startsWith("mcp:")) return { label: String(k).slice(4), cls: "sky" };
+      return { label: String(k || "event"), cls: "" };
+    }
+    if (recent.length === 0) {
+      actSummary.textContent = "Recent Activity · Waiting for live tool calls";
+      actBody.innerHTML = '<tr><td colspan="4" class="muted">No recent tool events recorded yet.</td></tr>';
+    } else {
+      const latest = recent[0];
+      const lm = formatKind(latest.kind);
+      const ltgt = latest.target || latest.project || "workspace";
+      const lctx = Number(latest.baseline || 0) > 0
+        ? " · " + fmtNum(latest.baseline) + " → " + fmtNum(latest.delivered) + " tok"
+        : "";
+      actSummary.textContent =
+        "Recent Activity · Latest: " + lm.label + " " + ltgt + lctx + " (" + (latest.age || "just now") + ")";
+      actBody.innerHTML = recent.slice(0, 10).map((ev) => {
+        const km = formatKind(ev.kind);
+        const tgt = ev.target || ev.project || "—";
+        const ctxStr = Number(ev.baseline || 0) > 0
+          ? fmtNum(ev.baseline) + " → " + fmtNum(ev.delivered) + " tok"
+          : "checked";
+        return '<tr>' +
+          '<td><span class="activity-badge ' + km.cls + '">' + esc(km.label) + '</span></td>' +
+          '<td class="mono">' + esc(tgt) + '</td>' +
+          '<td class="num" style="text-align:right;">' + esc(ctxStr) + '</td>' +
+          '<td class="muted" style="text-align:right; white-space:nowrap;">' + esc(ev.age || "") + '</td>' +
+          '</tr>';
+      }).join("");
+    }
+
     document.getElementById("workspace-summary").textContent =
       "Workspace: " + (sc.root || ".") + " | Indexed Modules: " + fmtNum(src.total_files) +
       " | Static Prefix: " + fmtNum(pTok) + " tok | Memories: " + fmtNum(mem.count);
@@ -764,6 +883,27 @@ __EMBEDDED_FONT_CSS__
     }
   });
 
+  document.getElementById("btn-copy-audit").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-copy-audit");
+    const cmd = "agyc audit";
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(cmd);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = cmd;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      btn.textContent = "Copied: agyc audit";
+      setTimeout(() => { btn.textContent = "Copy agyc audit"; }, 2500);
+    } catch (_e) {
+      btn.textContent = "Run: agyc audit";
+    }
+  });
+
   document.getElementById("btn-copy-update").addEventListener("click", async () => {
     const btn = document.getElementById("btn-copy-update");
     const cmd = "agyc update";
@@ -779,7 +919,7 @@ __EMBEDDED_FONT_CSS__
         document.body.removeChild(ta);
       }
       btn.textContent = "Copied: agyc update";
-      setTimeout(() => { btn.textContent = "Copy `agyc update`"; }, 2500);
+      setTimeout(() => { btn.textContent = "Copy agyc update"; }, 2500);
     } catch (_e) {
       btn.textContent = "Run: agyc update";
     }

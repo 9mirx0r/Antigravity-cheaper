@@ -532,10 +532,22 @@ def _check_rules_and_skills(root_dir: Path) -> CheckResult:
             latency_ms=elapsed,
         )
 
+    from . import agy_audit
+
+    try:
+        pa = agy_audit.run_prefix_audit(root_dir, probe_mcp=False, record_snapshot=False)
+        pa_sum = pa["summary"]
+        prefix_note = (
+            f" | startup prefix ~{pa_sum['startup_prefix_tokens']:,} tok/turn "
+            f"({pa_sum['skills_count']} skills, {pa_sum['mcp_servers_active']} MCPs)"
+        )
+    except Exception:
+        prefix_note = ""
+
     return CheckResult(
         name="Rules & Skills Compliance",
         status="PASS",
-        summary=f"{len(found_rules)} rule(s) OK (max {max_rule_bytes:,} B / 24,000 B cap) & token-guard SKILL.md valid",
+        summary=f"{len(found_rules)} rule(s) OK (max {max_rule_bytes:,} B / 24,000 B cap) & token-guard SKILL.md valid{prefix_note}",
         detail=f"Rules: {', '.join(str(p) for p in found_rules[:2])} | Skill: {found_skill}",
         latency_ms=elapsed,
     )

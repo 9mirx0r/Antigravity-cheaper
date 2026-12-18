@@ -51,6 +51,7 @@ Commands:
     doctor     Run end-to-end Antigravity readiness checks (MCP stdio, Hook, Rules, Plugin)
 
   QOL & Diagnostics:
+    audit      Measure startup prefix tax (skills, rules, MCP schemas) & cache hygiene
     setup      Fine-grained configurator for MCP server, Hook, Rule, Skill, or Native Plugin
     cache      Check Gemini context caching eligibility & prefix volume
     stats      Show workspace health, live MCP savings, memory, and telemetry
@@ -134,6 +135,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd in ("doctor", "check", "verify"):
         return _load("agy_doctor").main(rest)
+
+    if cmd in ("audit", "overhead", "bloat"):
+        return _load("agy_audit").main(rest)
 
     if cmd in ("setup", "install-mcp"):
         return _load("agy_setup").main(rest)
